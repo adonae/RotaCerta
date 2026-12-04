@@ -682,7 +682,7 @@ try {
   await api(`/api/routes/${invRouteId}/optimize`, { method: 'POST', body: {} });
   invDetail = await api(`/api/routes/${invRouteId}`);
   if (!invDetail.route.optimizedAt) throw new Error('Otimização não marcou optimizedAt');
-  if (invDetail.orders.some((o) => o.status !== 'canceled' && !o.seq)) {
+  if (invDetail.orders.some((o) => !o.seq)) {
     throw new Error('Otimização não numerou todas as paradas');
   }
   log('   otimização ok: ' + invDetail.orders.map((o) => `${o.seq}=${o.customer}`).join(' | '));
@@ -778,7 +778,26 @@ try {
   createdRouteIds.delete(invRouteId);
   log('   rota de invariantes removida');
 
-  log('17. Troca de senha (API)');
+  log('17. Higiene estática e validação de data');
+  const soloRes = await fetch(`${BASE}/solo/`);
+  log(`   /solo/ -> ${soloRes.status}`);
+  if (soloRes.status !== 404) throw new Error('App legado /solo/ ainda é servido');
+  const robotsRes = await fetch(`${BASE}/robots.txt`);
+  const robotsText = await robotsRes.text();
+  if (!robotsRes.ok || !/Disallow:\s*\/painel/.test(robotsText)) {
+    throw new Error('robots.txt não bloqueia o painel');
+  }
+  const painelRes = await fetch(`${BASE}/painel`);
+  const painelHtml = await painelRes.text();
+  if (!/noindex,\s*nofollow/.test(painelHtml)) throw new Error('Painel sem meta noindex');
+  log('   robots.txt e noindex ok');
+  await expectApiError(
+    () => api('/api/routes', { method: 'POST', body: { name: 'Data inválida', date: '26/11/2026' } }),
+    400,
+    'criar rota com data inválida'
+  );
+
+  log('18. Troca de senha (API)');
   await api('/api/password', { method: 'POST', body: { currentPassword: PASSWORD, newPassword: TEMP_PASSWORD } });
   passwordMoved = true;
   const relogin = await api('/api/login', { method: 'POST', body: { password: TEMP_PASSWORD }, auth: false });
@@ -790,7 +809,7 @@ try {
   log('   senha restaurada: ' + Boolean(relogin2.token));
   authToken = relogin2.token;
 
-  log('18. Cleanup test route');
+  log('19. Cleanup test route');
   await api(`/api/routes/${routeId}`, { method: 'DELETE' });
   createdRouteIds.delete(routeId);
   log('   deleted');

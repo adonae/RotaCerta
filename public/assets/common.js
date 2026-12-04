@@ -271,15 +271,19 @@ export function openProgress(title, subtitle = '') {
   dialog.showModal();
   const bar = dialog.querySelector('.progress__bar');
   const text = dialog.querySelector('.progress-text');
+  const cleanup = () => {
+    document.body.classList.remove('no-scroll');
+    if (dialog.isConnected) dialog.remove();
+  };
+  dialog.addEventListener('close', cleanup);
   return {
     set(percent, message) {
       bar.style.width = `${Math.max(2, Math.min(100, percent))}%`;
       if (message) text.textContent = message;
     },
     close() {
-      document.body.classList.remove('no-scroll');
       if (dialog.open) dialog.close();
-      dialog.remove();
+      else cleanup();
     }
   };
 }
@@ -405,8 +409,7 @@ export function mapsLink(order) {
 export const STATUS_META = {
   pending: { label: 'Pendente', tone: 'amber', icon: 'clock' },
   en_route: { label: 'Em rota', tone: 'violet', icon: 'navigation' },
-  delivered: { label: 'Entregue', tone: 'green', icon: 'check' },
-  canceled: { label: 'Cancelado', tone: 'red', icon: 'x' }
+  delivered: { label: 'Entregue', tone: 'green', icon: 'check' }
 };
 export const ROUTE_STATUS_META = {
   open: { label: 'Não otimizada', tone: 'amber' },
@@ -414,6 +417,18 @@ export const ROUTE_STATUS_META = {
   active: { label: 'Em andamento', tone: 'violet' },
   done: { label: 'Concluída', tone: 'green' }
 };
+
+export function firstName(name) {
+  return String(name || '').trim().split(/\s+/)[0] || 'cliente';
+}
+
+export function statusLabel(status) {
+  return STATUS_META[status]?.label || status || '—';
+}
+
+export function routeStatusLabel(status) {
+  return ROUTE_STATUS_META[status]?.label || status || 'Rota';
+}
 
 export function statusChip(status) {
   const meta = STATUS_META[status] || { label: status || '—', tone: 'ink' };

@@ -11,3 +11,12 @@
 
 /*.html
   Cache-Control: no-cache
+
+/painel*
+  Cache-Control: no-cache
+
+/rota*
+  Cache-Control: no-cache
+
+/acompanhar*
+  Cache-Control: no-cache

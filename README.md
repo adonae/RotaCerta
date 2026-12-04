@@ -23,20 +23,26 @@ public/                 interface publicada
   painel.html           painel da loja (senha)
   rota.html             rota do motoboy (link com token)
   acompanhar.html       acompanhamento do cliente (link com token)
+  robots.txt            bloqueia indexação das páginas privadas
   assets/app.css        design system
   assets/common.js      utilitários compartilhados
+  assets/geo.js         geocodificação, CEP e coordenadas
   assets/painel.js
   assets/rota.js
   assets/acompanhar.js
-  solo/                 versão 1 (somente localStorage, preservada)
+legacy/solo/            versão 1 (somente localStorage, fora do deploy)
 src/
   worker.js             API do Cloudflare Worker
   lib.js                banco, tokens, senha, geografia e OSRM
+  branches.js           paradas fixas das filiais
+test/
+  lib.test.js           testes das funções puras do Worker
 migrations/
   0001_init.sql         schema do banco D1
   0002_order_cep.sql    coluna de CEP nos pedidos
   0003_delivery_photo.sql  referência da foto de entrega
   0004_route_branches.sql  paradas fixas das filiais
+  0005_order_code_unique.sql  código único por rota
 wrangler.jsonc          configuração do Worker + D1 + KV + assets
 ```
 
@@ -56,7 +62,13 @@ A senha local inicial está em `.dev.vars` (`ADMIN_PASSWORD=rotacerta`). Na prim
 
 ### Testes automatizados (opcional)
 
-Com o servidor local rodando em outro terminal:
+Testes unitários das funções puras do Worker (sem servidor):
+
+```bash
+npm test
+```
+
+Teste de ponta a ponta, com o servidor local rodando em outro terminal:
 
 ```bash
 npm run test:e2e
@@ -89,8 +101,8 @@ npx wrangler login
 npx wrangler d1 create rotacerta
 ```
 
-4. Copie o `database_id` retornado e substitua o valor de exemplo em `wrangler.jsonc`.
-5. Crie o namespace KV das fotos de entrega:
+4. Confira o `database_id` em `wrangler.jsonc`. O projeto já usa o banco de produção; em uma instalação nova, substitua pelo ID retornado no passo anterior.
+5. Confira o namespace KV das fotos de entrega em `wrangler.jsonc` (o ID atual já está configurado). Em uma instalação nova, crie um:
 
 ```bash
 npx wrangler kv namespace create PHOTOS
@@ -176,6 +188,8 @@ Toda rota inclui automaticamente duas paradas fixas, além do ponto de retirada:
 - A conclusão da entrega exige foto e o servidor recusa a requisição sem ela.
 - As fotos de entrega expiram em 3 dias no KV; referências antigas deixam de aparecer no painel.
 - O sistema usa *polling*: o cliente atualiza a cada 4 segundos em rota e a cada 60 segundos depois de entregue (para refletir um eventual desfazer); o painel, a cada 10 segundos.
+- Excluir um pedido é a única forma de cancelamento; não existe status `canceled`.
+- O código do pedido é único dentro da rota. Se dois cadastros simultâneos disputarem o mesmo número, o segundo recebe `409 duplicate_code` e a interface pede para tentar de novo.
 
 ## Segurança e privacidade
 
@@ -197,4 +211,4 @@ Cloudflare Workers Free e D1 Free são suficientes para uma loja com dezenas de 
 
 ## Versão 1
 
-A versão anterior, que funciona só com `localStorage` (sem servidor), continua disponível em `/solo/`.
+A versão anterior, que funciona só com `localStorage` (sem servidor), foi movida para `legacy/solo/` e não é mais publicada. Ela guardava dados no navegador e ficou fora do deploy para evitar exposição de dados antigos.

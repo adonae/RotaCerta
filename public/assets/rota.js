@@ -5,7 +5,8 @@
 import {
   $, api, icon, esc, toast, confirmDialog, showDialog,
   formatTime, formatDistance, formatDuration, routeDateLabel, timeAgo,
-  waLink, telLink, mapsLink, getRouteToken, formatCep
+  waLink, telLink, mapsLink, getRouteToken, formatCep,
+  firstName, statusChip, routeStatusLabel
 } from './common.js';
 
 const state = {
@@ -318,7 +319,7 @@ function stopCard(order, index, active, pending) {
           <div class="stop-card__code">${esc(order.code)} · ${order.seq ?? index + 1}ª parada</div>
         </div>
         ${isBranch ? '<span class="chip chip--ink"><span class="chip__dot"></span>Filial</span>' : ''}
-        ${statusChipMini(order.status)}
+        ${statusChip(order.status)}
       </div>
       <div class="stop-card__addr">
         ${icon('mapPin')}
@@ -349,16 +350,6 @@ function finishedCard(delivered, total) {
       <p>${total} parada${total === 1 ? '' : 's'} concluída${total === 1 ? '' : 's'} com sucesso${duration ? ` em ${formatDuration(duration)}` : ''}.</p>
       <button class="btn btn--outline" type="button" data-action="refresh">${icon('refresh')} Atualizar</button>
     </div>`;
-}
-
-function statusChipMini(status) {
-  const meta = {
-    pending: ['Pendente', 'amber'],
-    en_route: ['Em rota', 'violet'],
-    delivered: ['Entregue', 'green'],
-    canceled: ['Cancelado', 'red']
-  }[status] || [status, 'ink'];
-  return `<span class="chip chip--${meta[1]}"><span class="chip__dot"></span>${esc(meta[0])}</span>`;
 }
 
 /* ------------------------------- ações ------------------------------ */
@@ -797,19 +788,6 @@ async function requestWakeLock() {
 }
 
 /* ------------------------------- helpers ---------------------------- */
-
-function firstName(name) {
-  return String(name || '').trim().split(/\s+/)[0] || 'cliente';
-}
-
-function routeStatusLabel(status) {
-  return ({
-    open: 'Aguardando cálculo',
-    planned: 'Rota pronta',
-    active: 'Em andamento',
-    done: 'Concluída'
-  })[status] || 'Rota';
-}
 
 function renderError(message) {
   clearTimeout(state.pollTimer);

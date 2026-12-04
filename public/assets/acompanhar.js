@@ -7,6 +7,7 @@ import {
   initials, waLink, telLink, ensureLeaflet, createMap, divIcon, riderIcon,
   fitMap, geometryLatLngs, remainingEta
 } from './common.js';
+import { hasCoords } from './geo.js';
 
 const TOKEN = new URL(location.href).searchParams.get('t') || '';
 
@@ -72,7 +73,7 @@ async function refresh({ silent = true } = {}) {
 function schedule() {
   clearTimeout(state.timer);
   const status = state.data?.order.status;
-  if (!status || status === 'canceled') return;
+  if (!status) return;
 
   // Entregue: consulta lenta só para refletir um eventual “desfazer”.
   const delay = status === 'en_route' ? 4000 : status === 'delivered' ? 60000 : 12000;
@@ -98,8 +99,7 @@ function render() {
   document.title = ({
     pending: 'Aguardando entrega · RotaCerta',
     en_route: 'Entrega em rota · RotaCerta',
-    delivered: 'Entrega concluída · RotaCerta',
-    canceled: 'Entrega cancelada · RotaCerta'
+    delivered: 'Entrega concluída · RotaCerta'
   })[status] || 'Acompanhar entrega · RotaCerta';
 
   $('#track-root').innerHTML = `
@@ -133,7 +133,7 @@ function render() {
         </div>
       </section>` : ''}
 
-    ${status !== 'canceled' ? timelineCard(order) : ''}
+    ${timelineCard(order)}
 
     ${driver && (status === 'en_route' || status === 'delivered') ? driverCard(driver, order) : ''}
 
@@ -471,15 +471,6 @@ function teardownMap() {
 }
 
 /* ------------------------------- helpers ---------------------------- */
-
-function hasCoords(point) {
-  if (!point) return false;
-  const { lat, lng } = point;
-  if (lat === null || lat === undefined || lat === '' || lng === null || lng === undefined || lng === '') {
-    return false;
-  }
-  return Number.isFinite(Number(lat)) && Number.isFinite(Number(lng));
-}
 
 function renderError(message, retry) {
   clearTimeout(state.timer);

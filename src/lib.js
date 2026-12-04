@@ -62,6 +62,15 @@ export async function batch(env, statements) {
   return await env.DB.batch(statements);
 }
 
+export function duplicateCodeError(err) {
+  if (!/UNIQUE constraint failed/i.test(String(err?.message || err))) return null;
+  return new HttpError(
+    409,
+    'Outro pedido foi cadastrado ao mesmo tempo. Tente novamente.',
+    'duplicate_code'
+  );
+}
+
 export async function getSettings(env) {
   const rows = await all(env, 'SELECT key, value FROM settings');
   const out = {};
@@ -199,7 +208,9 @@ export function coord(value, min, max) {
 
 export function isoDate(value) {
   const s = String(value ?? '').trim();
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const date = new Date(`${s}T00:00:00Z`);
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== s ? null : s;
 }
 
 export function todayDate() {
@@ -242,27 +253,6 @@ export function hasCoords(point) {
   return Number.isFinite(Number(lat)) && Number.isFinite(Number(lng));
 }
 
-function nearestOrder(start, points) {
-  const remaining = points.map((p, i) => ({ ...p, _index: i }));
-  const out = [];
-  let cur = start;
-  while (remaining.length) {
-    let best = 0;
-    let bestD = Infinity;
-    for (let i = 0; i < remaining.length; i++) {
-      const d = haversineM(cur, remaining[i]);
-      if (d < bestD) {
-        bestD = d;
-        best = i;
-      }
-    }
-    const next = remaining.splice(best, 1)[0];
-    out.push(next);
-    cur = next;
-  }
-  return out;
-}
-
 function twoOpt(start, points) {
   const path = [start, ...points];
   let improved = true;
@@ -290,7 +280,8 @@ function twoOpt(start, points) {
 }
 
 export function estimateTrip(start, points) {
-  const ordered = twoOpt(start, points);
+  const indexed = points.map((p, i) => ({ ...p, _index: i }));
+  const ordered = twoOpt(start, indexed);
   const coordinates = [[start.lng, start.lat], ...ordered.map((p) => [p.lng, p.lat])];
   let distance = 0;
   let cur = start;
@@ -389,7 +380,7 @@ export async function recalcRouteStatus(env, routeId) {
        COUNT(*) AS total,
        SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered,
        SUM(CASE WHEN status = 'en_route' THEN 1 ELSE 0 END) AS active
-     FROM orders WHERE route_id = ? AND status <> 'canceled'`,
+     FROM orders WHERE route_id = ?`,
     routeId
   );
   const route = await first(env, 'SELECT status, optimized_at FROM routes WHERE id = ?', routeId);

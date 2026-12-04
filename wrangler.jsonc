@@ -15,7 +15,8 @@
     {
       "binding": "DB",
       "database_name": "rotacerta",
-      // Substitua pelo ID retornado por: npx wrangler d1 create rotacerta
+      // ID real do banco de produção. Em uma instalação nova, troque pelo ID
+      // retornado por: npx wrangler d1 create rotacerta
       "database_id": "cd29619a-20b4-431a-863b-663bc3ba8389",
       "migrations_dir": "migrations"
     }
@@ -23,6 +24,7 @@
   "kv_namespaces": [
     {
       "binding": "PHOTOS",
+      // Namespace real das fotos de entrega (expiração de 3 dias no KV).
       "id": "24701b0eda3c4573bf14fafe9bd7ad63"
     }
   ],

@@ -8,6 +8,7 @@ import {
   batch,
   cep as cleanCep,
   coord,
+  duplicateCodeError,
   ensurePassword,
   fail,
   first,
@@ -33,35 +34,9 @@ import {
   verifyPassword,
   getSettings
 } from './lib.js';
+import { BRANCH_STOPS } from './branches.js';
 
 const SESSION_DAYS = 30;
-
-/* --------------------------- paradas fixas ---------------------------- */
-/*
- * Toda rota inclui as duas filiais. Elas são gravadas como pedidos especiais
- * (kind = 'branch') para reaproveitar a otimização, a sequência, o mapa e o
- * acompanhamento do motoboy sem duplicar regras.
- */
-const BRANCH_STOPS = [
-  {
-    code: 'F-BAN',
-    name: 'Loja Bancários',
-    address:
-      'Rua João Rodrigues Alves, Praça da Paz, 253 - Sl 03 - Jardim São Paulo, João Pessoa - PB, 58051-022',
-    cep: '58051022',
-    lat: -7.1466257,
-    lng: -34.8484656
-  },
-  {
-    code: 'F-MAN',
-    name: 'Loja Manaíra',
-    address:
-      'Ed. Business Center - Av. Gov. Flávio Ribeiro Coutinho, 205 - Sl 105 - Manaíra, João Pessoa - PB, 58037-000',
-    cep: '58037000',
-    lat: -7.0975186,
-    lng: -34.8353504
-  }
-];
 
 export default {
   async fetch(request, env, ctx) {
@@ -460,7 +435,7 @@ async function routeStats(env, routeId) {
        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
        SUM(CASE WHEN status = 'en_route' THEN 1 ELSE 0 END) AS en_route,
        SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered
-     FROM orders WHERE route_id = ? AND status <> 'canceled'`,
+     FROM orders WHERE route_id = ?`,
     routeId
   );
   return {
@@ -475,7 +450,7 @@ async function listRoutes(env) {
   const rows = await all(
     env,
     `SELECT r.*,
-       (SELECT COUNT(*) FROM orders o WHERE o.route_id = r.id AND o.status <> 'canceled') AS total,
+       (SELECT COUNT(*) FROM orders o WHERE o.route_id = r.id) AS total,
        (SELECT COUNT(*) FROM orders o WHERE o.route_id = r.id AND o.status = 'pending') AS pending,
        (SELECT COUNT(*) FROM orders o WHERE o.route_id = r.id AND o.status = 'en_route') AS en_route,
        (SELECT COUNT(*) FROM orders o WHERE o.route_id = r.id AND o.status = 'delivered') AS delivered
@@ -514,7 +489,10 @@ async function ensureBranchStops(env, routeId) {
 async function createRoute(request, env) {
   const body = await readJson(request);
   const settings = publicSettings(await getSettings(env));
-  const date = isoDate(body.date) || todayDate();
+  const rawDate = 'date' in body ? String(body.date ?? '').trim() : '';
+  const requestedDate = rawDate ? isoDate(rawDate) : null;
+  if (rawDate && !requestedDate) throw new HttpError(400, 'Data inválida.');
+  const date = requestedDate || todayDate();
   const name = text(body.name, 80) || `Rota de ${date}`;
   if (!settings.pickupAddress) throw new HttpError(400, 'Configure o endereço de retirada.');
 
@@ -684,7 +662,13 @@ async function addOrders(request, env, routeId) {
       )
     );
   }
-  await batch(env, statements);
+  try {
+    await batch(env, statements);
+  } catch (err) {
+    const duplicate = duplicateCodeError(err);
+    if (duplicate) throw duplicate;
+    throw err;
+  }
   await invalidatePlan(env, routeId);
   return json({ ok: true, created: prepared.length }, { status: 201 });
 }
@@ -789,7 +773,7 @@ async function optimizeRoute(request, env, routeId) {
 
   const orders = await all(
     env,
-    `SELECT * FROM orders WHERE route_id = ? AND status <> 'canceled'
+    `SELECT * FROM orders WHERE route_id = ?
      ORDER BY CASE WHEN seq IS NULL THEN 1 ELSE 0 END, seq, created_at`,
     routeId
   );
@@ -949,7 +933,7 @@ async function riderRoute(env, token) {
 
   const orders = await all(
     env,
-    `SELECT * FROM orders WHERE route_id = ? AND status <> 'canceled'
+    `SELECT * FROM orders WHERE route_id = ?
      ORDER BY CASE WHEN seq IS NULL THEN 1 ELSE 0 END, seq, created_at`,
     route.id
   );
@@ -1022,8 +1006,6 @@ async function riderOrderAction(request, env, token, orderId, action) {
   if (!order) throw new HttpError(404, 'Pedido não encontrado.');
 
   const now = nowIso();
-  let eventPayload = null;
-  const eventType = action === 'undo' ? 'undo' : action;
 
   if (action === 'en-route') {
     if (order.kind === 'branch') {
@@ -1060,7 +1042,6 @@ async function riderOrderAction(request, env, token, orderId, action) {
       }
       throw new HttpError(409, 'Este pedido não está mais pendente.', 'invalid_status');
     }
-    eventPayload = { seq: order.seq };
   } else if (action === 'deliver') {
     if (order.kind === 'branch') {
       const done = await run(
@@ -1076,7 +1057,6 @@ async function riderOrderAction(request, env, token, orderId, action) {
       if (!changed(done)) {
         throw new HttpError(409, 'Esta parada já foi concluída.', 'invalid_status');
       }
-      eventPayload = { seq: order.seq, branch: true };
     } else {
       if (order.status === 'delivered') {
         throw new HttpError(409, 'Este pedido já foi entregue.', 'invalid_status');
@@ -1150,7 +1130,6 @@ async function riderOrderAction(request, env, token, orderId, action) {
         }
         throw new HttpError(409, 'Este pedido não pode ser entregue agora.', 'invalid_status');
       }
-      eventPayload = { seq: order.seq, photo: true };
     }
   } else if (action === 'undo') {
     if (order.kind === 'branch') {
@@ -1224,19 +1203,7 @@ async function riderOrderAction(request, env, token, orderId, action) {
   }
 
   await recalcRouteStatus(env, route.id);
-  await batch(env, [
-    env.DB.prepare(
-      `INSERT INTO events (route_id, order_id, type, payload, created_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).bind(
-      route.id,
-      order.id,
-      eventType,
-      eventPayload === null ? null : JSON.stringify(eventPayload),
-      now
-    ),
-    env.DB.prepare('UPDATE routes SET updated_at = ? WHERE id = ?').bind(now, route.id)
-  ]);
+  await run(env, 'UPDATE routes SET updated_at = ? WHERE id = ?', now, route.id);
 
   const updated = await first(env, 'SELECT * FROM orders WHERE id = ?', order.id);
   const stats = await routeStats(env, route.id);
@@ -1271,7 +1238,7 @@ async function customerTracking(env, token) {
     const row = await first(
       env,
       `SELECT COUNT(*) AS n FROM orders
-       WHERE route_id = ? AND status <> 'canceled' AND seq IS NOT NULL AND seq <= ?`,
+       WHERE route_id = ? AND seq IS NOT NULL AND seq <= ?`,
       order.route_id,
       order.seq
     );
