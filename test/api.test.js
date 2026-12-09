@@ -1,0 +1,288 @@
+import test from 'node:test';
+// Requer Node 22.5+ (node:sqlite). Os testes de lib.js rodam em qualquer Node 18+.
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+import worker from '../src/worker.js';
+import { hashPassword, sha256Hex, todayDate } from '../src/lib.js';
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const ROUTE_TOKEN = 'route-token-0123456789';
+
+// D1 mínimo sobre node:sqlite: só o que lib.js usa (prepare/bind/all/first/run/batch).
+function makeD1(db) {
+  const makeStmt = (sql, params = []) => ({
+    sql,
+    params,
+    bind(...next) {
+      return makeStmt(sql, next);
+    },
+    async all() {
+      return { results: db.prepare(sql).all(...params) };
+    },
+    async first() {
+      return db.prepare(sql).get(...params) ?? null;
+    },
+    async run() {
+      const r = db.prepare(sql).run(...params);
+      return { success: true, meta: { changes: Number(r.changes) } };
+    }
+  });
+
+  return {
+    prepare: (sql) => makeStmt(sql),
+    // batch do D1 é atômico; reproduzimos com transação.
+    async batch(statements) {
+      db.exec('BEGIN');
+      try {
+        const out = statements.map((s) => {
+          const r = db.prepare(s.sql).run(...s.params);
+          return { success: true, meta: { changes: Number(r.changes) } };
+        });
+        db.exec('COMMIT');
+        return out;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    }
+  };
+}
+
+function makeEnv() {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON;');
+  for (const file of readdirSync(path.join(root, 'migrations')).sort()) {
+    db.exec(readFileSync(path.join(root, 'migrations', file), 'utf8'));
+  }
+  const photos = new Map();
+  return {
+    DB: makeD1(db),
+    INTEGRATION_KEY: 'test-key',
+    PHOTOS: {
+      async put(key, data) {
+        photos.set(key, data);
+      },
+      async delete(key) {
+        photos.delete(key);
+      }
+    },
+    _db: db,
+    _photos: photos
+  };
+}
+
+function seedRoute(env) {
+  const now = new Date().toISOString();
+  env._db
+    .prepare(
+      `INSERT INTO routes (id, token, name, route_date, status, pickup_address, created_at, updated_at)
+       VALUES ('rt_test1', ?, 'Rota', ?, 'open', 'Loja', ?, ?)`
+    )
+    .run(ROUTE_TOKEN, todayDate(), now, now);
+}
+
+function seedOrder(env, id, code, kind = 'delivery') {
+  const now = new Date().toISOString();
+  env._db
+    .prepare(
+      `INSERT INTO orders (id, route_id, token, code, customer, address, status, kind, created_at, updated_at)
+       VALUES (?, 'rt_test1', ?, ?, ?, 'Rua 1', 'pending', ?, ?, ?)`
+    )
+    .run(id, 'tok_' + id, code, 'Cliente ' + code, kind, now, now);
+}
+
+function post(pathname, body) {
+  const init = { method: 'POST' };
+  if (body !== undefined) {
+    init.headers = { 'content-type': 'application/json' };
+    init.body = JSON.stringify(body);
+  }
+  return new Request('http://test' + pathname, init);
+}
+
+async function call(env, request) {
+  const res = await worker.fetch(request, env, {});
+  return { status: res.status, body: await res.json() };
+}
+
+const rider = (orderId, action) => `/api/rota/${ROUTE_TOKEN}/orders/${orderId}/${action}`;
+
+test('só uma entrega ativa por rota', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+  seedOrder(env, 'or_aaaa01', 'P-001');
+  seedOrder(env, 'or_aaaa02', 'P-002');
+
+  let res = await call(env, post(rider('or_aaaa01', 'en-route')));
+  assert.equal(res.status, 200);
+
+  res = await call(env, post(rider('or_aaaa02', 'en-route')));
+  assert.equal(res.status, 409);
+  assert.equal(res.body.code, 'active_delivery');
+
+  res = await call(env, post(rider('or_aaaa02', 'deliver')));
+  assert.equal(res.status, 409);
+  assert.equal(res.body.code, 'active_delivery');
+});
+
+test('entregar exige foto e desfazer libera a rota', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+  seedOrder(env, 'or_aaaa01', 'P-001');
+  await call(env, post(rider('or_aaaa01', 'en-route')));
+
+  let res = await call(env, post(rider('or_aaaa01', 'deliver'), {}));
+  assert.equal(res.status, 400);
+  assert.equal(res.body.code, 'photo_required');
+
+  const photo = 'data:image/jpeg;base64,' + Buffer.from('foto').toString('base64');
+  res = await call(env, post(rider('or_aaaa01', 'deliver'), { photo }));
+  assert.equal(res.status, 200);
+  assert.equal(env._photos.size, 1);
+  assert.equal(env._db.prepare('SELECT status FROM orders WHERE id = ?').get('or_aaaa01').status, 'delivered');
+
+  res = await call(env, post(rider('or_aaaa01', 'undo')));
+  assert.equal(res.status, 200);
+  assert.equal(env._photos.size, 0);
+  assert.equal(env._db.prepare('SELECT status FROM orders WHERE id = ?').get('or_aaaa01').status, 'en_route');
+
+  // Segundo desfazer devolve para pendente (libera a rota).
+  res = await call(env, post(rider('or_aaaa01', 'undo')));
+  assert.equal(res.status, 200);
+  assert.equal(env._db.prepare('SELECT status FROM orders WHERE id = ?').get('or_aaaa01').status, 'pending');
+});
+
+test('parada de filial conclui sem foto e não entra em rota', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+  seedOrder(env, 'or_bbbb01', 'F-BAN', 'branch');
+
+  let res = await call(env, post(rider('or_bbbb01', 'en-route')));
+  assert.equal(res.status, 409);
+  assert.equal(res.body.code, 'branch_stop');
+
+  res = await call(env, post(rider('or_bbbb01', 'deliver'), {}));
+  assert.equal(res.status, 200);
+  assert.equal(env._db.prepare('SELECT status FROM orders WHERE id = ?').get('or_bbbb01').status, 'delivered');
+});
+
+test('login com senha errada não cria sessão; correta cria', async () => {
+  const env = makeEnv();
+  env._db
+    .prepare('UPDATE settings SET value = ? WHERE key = ?')
+    .run(await hashPassword('segredo'), 'password_hash');
+
+  let res = await call(env, post('/api/login', { password: 'errada' }));
+  assert.equal(res.status, 401);
+  assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 0);
+
+  res = await call(env, post('/api/login', { password: 'segredo' }));
+  assert.equal(res.status, 200);
+  assert.ok(res.body.token);
+  assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 1);
+});
+
+test('addOrders numera pedidos em sequência', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+
+  const token = 'sess-' + 'a'.repeat(30);
+  const now = new Date().toISOString();
+  env._db
+    .prepare('INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)')
+    .run(await sha256Hex(token), now, new Date(Date.now() + 86400000).toISOString());
+
+  const request = new Request('http://test/api/routes/rt_test1/orders', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+    body: JSON.stringify({
+      orders: [
+        { customer: 'Ana', address: 'Rua 1' },
+        { customer: 'Bia', address: 'Rua 2' }
+      ]
+    })
+  });
+
+  const res = await call(env, request);
+  assert.equal(res.status, 201);
+
+  const codes = env._db
+    .prepare('SELECT code FROM orders WHERE route_id = ? ORDER BY code')
+    .all('rt_test1')
+    .map((row) => row.code);
+  assert.deepEqual(codes, ['P-001', 'P-002']);
+});
+
+function integrationPost(body, key = 'test-key') {
+  return new Request('http://test/api/integrations/orders', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': key },
+    body: JSON.stringify(body)
+  });
+}
+
+test('integração cria a rota do dia e insere o pedido', async () => {
+  const env = makeEnv();
+  const res = await call(
+    env,
+    integrationPost({ externalId: 'LOJA-1', customer: 'Ana', address: 'Rua 1', cep: '58000-000' })
+  );
+  assert.equal(res.status, 201);
+  assert.equal(res.body.created, 1);
+
+  const route = env._db.prepare('SELECT * FROM routes WHERE route_date = ?').get(todayDate());
+  assert.ok(route);
+  const order = env._db.prepare('SELECT * FROM orders WHERE external_id = ?').get('LOJA-1');
+  assert.equal(order.route_id, route.id);
+  assert.equal(order.code, 'P-001');
+  assert.equal(order.customer, 'Ana');
+  assert.equal(order.cep, '58000000');
+});
+
+test('integração é idempotente pelo externalId', async () => {
+  const env = makeEnv();
+  const payload = { externalId: 'LOJA-1', customer: 'Ana', address: 'Rua 1' };
+  assert.equal((await call(env, integrationPost(payload))).status, 201);
+
+  const again = await call(env, integrationPost(payload));
+  assert.equal(again.status, 200);
+  assert.equal(again.body.created, 0);
+  assert.equal(again.body.duplicates, 1);
+  assert.equal(
+    env._db.prepare('SELECT COUNT(*) AS n FROM orders WHERE external_id = ?').get('LOJA-1').n,
+    1
+  );
+});
+
+test('integração rejeita chave inválida', async () => {
+  const env = makeEnv();
+  const res = await call(
+    env,
+    integrationPost({ externalId: 'X', customer: 'A', address: 'R' }, 'errada')
+  );
+  assert.equal(res.status, 401);
+  assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM routes').get().n, 0);
+});
+
+test('integração insere mesmo com entrega ativa e preserva a sequência', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+  seedOrder(env, 'or_aaaa01', 'P-001');
+  env._db.prepare("UPDATE orders SET seq = 1 WHERE id = 'or_aaaa01'").run();
+  await call(env, post(rider('or_aaaa01', 'en-route')));
+
+  const res = await call(
+    env,
+    integrationPost({ externalId: 'LOJA-2', customer: 'Bia', address: 'Rua 2' })
+  );
+  assert.equal(res.status, 201);
+  assert.equal(
+    env._db.prepare("SELECT status FROM orders WHERE id = 'or_aaaa01'").get().status,
+    'en_route'
+  );
+  assert.equal(env._db.prepare("SELECT seq FROM orders WHERE id = 'or_aaaa01'").get().seq, 1);
+});

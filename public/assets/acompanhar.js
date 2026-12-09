@@ -75,8 +75,8 @@ function schedule() {
   const status = state.data?.order.status;
   if (!status) return;
 
-  // Entregue: consulta lenta só para refletir um eventual “desfazer”.
-  const delay = status === 'en_route' ? 4000 : status === 'delivered' ? 60000 : 12000;
+  // A posição é gravada a cada 8s; 12s já acompanha de perto sem gastar o plano Free.
+  const delay = status === 'delivered' ? 60000 : 12000;
   state.timer = setTimeout(() => {
     if (document.hidden) {
       schedule();

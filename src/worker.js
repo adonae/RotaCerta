@@ -27,6 +27,7 @@ import {
   readJson,
   recalcRouteStatus,
   run,
+  safeEqual,
   setSetting,
   sha256Hex,
   text,
@@ -82,6 +83,10 @@ async function handleApi(request, env, url) {
 
   m = path.match(/^\/api\/acompanhar\/([A-Za-z0-9_-]+)$/);
   if (m && method === 'GET') return customerTracking(env, m[1]);
+
+  if (path === '/api/integrations/orders' && method === 'POST') {
+    return integrationOrders(request, env);
+  }
 
   // A partir daqui, tudo exige sessão do painel.
   const session = await requireAuth(request, env);
@@ -598,6 +603,162 @@ async function deleteRoute(env, id) {
 
 /* ------------------------------- pedidos ----------------------------- */
 
+async function insertPreparedOrders(env, routeId, prepared, { invalidate = true } = {}) {
+  const now = nowIso();
+  // Corrida de MAX(code)+1: refaz do zero; o batch é atômico e o índice único
+  // (route_id, code) garante que nenhum código duplica.
+  const buildStatements = async () => {
+    const maxRow = await first(
+      env,
+      'SELECT MAX(CAST(substr(code, 3) AS INTEGER)) AS max FROM orders WHERE route_id = ?',
+      routeId
+    );
+    let n = Number(maxRow?.max || 0);
+    return prepared.map((item) => {
+      n += 1;
+      return env.DB.prepare(
+        `INSERT INTO orders
+          (id, route_id, token, code, customer, phone, address, cep, reference, notes, external_id, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+      ).bind(
+        'or_' + newToken(8),
+        routeId,
+        newToken(16),
+        'P-' + String(n).padStart(3, '0'),
+        item.customer,
+        item.phone,
+        item.address,
+        item.cep,
+        item.reference,
+        item.notes,
+        item.externalId || null,
+        now,
+        now
+      );
+    });
+  };
+
+  try {
+    await batch(env, await buildStatements());
+  } catch (err) {
+    const duplicate = duplicateCodeError(err);
+    if (!duplicate) throw err;
+    try {
+      await batch(env, await buildStatements());
+    } catch (retryErr) {
+      throw duplicateCodeError(retryErr) || retryErr;
+    }
+  }
+  if (invalidate) await invalidatePlan(env, routeId);
+}
+
+/* --------------------------- integração (loja) ----------------------- */
+
+async function integrationAuth(request, env) {
+  const expected = String(env.INTEGRATION_KEY || '');
+  if (!expected) {
+    throw new HttpError(503, 'Integração não configurada: defina INTEGRATION_KEY.', 'integration_unconfigured');
+  }
+  if (!safeEqual(request.headers.get('x-api-key') || '', expected)) {
+    throw new HttpError(401, 'Chave de integração inválida.', 'unauthorized');
+  }
+}
+
+async function routeForToday(env) {
+  const date = todayDate();
+  let route = await first(
+    env,
+    'SELECT * FROM routes WHERE route_date = ? ORDER BY created_at DESC LIMIT 1',
+    date
+  );
+  if (route) return route;
+
+  const settings = await getSettings(env);
+  const id = 'rt_' + newToken(8);
+  const now = nowIso();
+  // INSERT condicional evita duas rotas se dois pedidos chegarem juntos.
+  await run(
+    env,
+    `INSERT INTO routes
+       (id, token, name, route_date, status, pickup_address, pickup_lat, pickup_lng, created_at, updated_at)
+     SELECT ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?
+     WHERE NOT EXISTS (SELECT 1 FROM routes WHERE route_date = ?)`,
+    id,
+    newToken(16),
+    `Rota de ${date}`,
+    date,
+    settings.pickup_address,
+    settings.pickup_lat,
+    settings.pickup_lng,
+    now,
+    now,
+    date
+  );
+  route =
+    (await first(env, 'SELECT * FROM routes WHERE id = ?', id)) ||
+    (await first(env, 'SELECT * FROM routes WHERE route_date = ? ORDER BY created_at DESC LIMIT 1', date));
+  await ensureBranchStops(env, route.id);
+  return route;
+}
+
+async function integrationOrders(request, env) {
+  await integrationAuth(request, env);
+  const body = await readJson(request);
+  const list = Array.isArray(body.orders) ? body.orders : [body];
+  if (!list.length) throw new HttpError(400, 'Nenhum pedido para importar.');
+  if (list.length > 60) throw new HttpError(400, 'Importe no máximo 60 pedidos por vez.');
+
+  const prepared = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const externalId = text(raw.externalId, 100);
+    const customer = text(raw.customer, 100);
+    const address = text(raw.address, 240);
+    if (!externalId) throw new HttpError(400, 'externalId é obrigatório.');
+    if (!customer) throw new HttpError(400, 'Todo pedido precisa do nome do cliente.');
+    if (!address) throw new HttpError(400, `Informe o endereço de ${customer}.`);
+    prepared.push({
+      externalId,
+      customer,
+      address,
+      cep: cleanCep(raw.cep),
+      phone: cleanPhone(raw.phone),
+      reference: text(raw.reference, 160),
+      notes: text(raw.notes, 200)
+    });
+  }
+  if (!prepared.length) throw new HttpError(400, 'Nenhum pedido válido foi enviado.');
+
+  const route = await routeForToday(env);
+  // Não bloqueia entrega em andamento: o pedido novo não pode se perder.
+  const active = await activeDelivery(env, route.id);
+
+  let created = 0;
+  let duplicates = 0;
+  for (const item of prepared) {
+    const seen = await first(env, 'SELECT id FROM orders WHERE external_id = ?', item.externalId);
+    if (seen) {
+      duplicates += 1;
+      continue;
+    }
+    try {
+      await insertPreparedOrders(env, route.id, [item], { invalidate: !active });
+      created += 1;
+    } catch (err) {
+      const duplicate = duplicateCodeError(err);
+      if (!duplicate) throw err;
+      const now = await first(env, 'SELECT id FROM orders WHERE external_id = ?', item.externalId);
+      if (now) {
+        duplicates += 1;
+        continue;
+      }
+      throw duplicate;
+    }
+  }
+
+  return json({ ok: true, routeId: route.id, created, duplicates }, { status: created ? 201 : 200 });
+}
+
 async function addOrders(request, env, routeId) {
   if (!isId(routeId)) throw new HttpError(404, 'Rota não encontrada.');
   const route = await first(env, 'SELECT id FROM routes WHERE id = ?', routeId);
@@ -631,45 +792,7 @@ async function addOrders(request, env, routeId) {
   }
   if (!prepared.length) throw new HttpError(400, 'Nenhum pedido válido foi enviado.');
 
-  const maxRow = await first(
-    env,
-    'SELECT MAX(CAST(substr(code, 3) AS INTEGER)) AS max FROM orders WHERE route_id = ?',
-    routeId
-  );
-  let n = Number(maxRow?.max || 0);
-  const now = nowIso();
-  const statements = [];
-  for (const item of prepared) {
-    n += 1;
-    statements.push(
-      env.DB.prepare(
-        `INSERT INTO orders
-          (id, route_id, token, code, customer, phone, address, cep, reference, notes, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
-      ).bind(
-        'or_' + newToken(8),
-        routeId,
-        newToken(16),
-        'P-' + String(n).padStart(3, '0'),
-        item.customer,
-        item.phone,
-        item.address,
-        item.cep,
-        item.reference,
-        item.notes,
-        now,
-        now
-      )
-    );
-  }
-  try {
-    await batch(env, statements);
-  } catch (err) {
-    const duplicate = duplicateCodeError(err);
-    if (duplicate) throw duplicate;
-    throw err;
-  }
-  await invalidatePlan(env, routeId);
+  await insertPreparedOrders(env, routeId, prepared);
   return json({ ok: true, created: prepared.length }, { status: 201 });
 }
 

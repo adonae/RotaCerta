@@ -30,7 +30,6 @@ public/                 interface publicada
   assets/painel.js
   assets/rota.js
   assets/acompanhar.js
-legacy/solo/            versão 1 (somente localStorage, fora do deploy)
 src/
   worker.js             API do Cloudflare Worker
   lib.js                banco, tokens, senha, geografia e OSRM
@@ -172,10 +171,45 @@ Toda rota inclui automaticamente duas paradas fixas, além do ponto de retirada:
 - Filiais não geram link de cliente, não têm WhatsApp e não podem ser editadas ou excluídas.
 - Rotas criadas antes desta versão recebem as duas filiais automaticamente pela migração `0004_route_branches.sql`.
 
+## Integração com o sistema da loja
+
+Quando o pedido é gerado no sistema da loja, uma chamada HTTP cria o pedido na rota do dia (e cria a rota se ainda não existir).
+
+1. Defina a chave secreta:
+
+   ```bash
+   npx wrangler secret put INTEGRATION_KEY
+   ```
+
+2. Configure o sistema da loja para chamar:
+
+   ```http
+   POST https://SEU-DOMINIO/api/integrations/orders
+   X-Api-Key: <INTEGRATION_KEY>
+   Content-Type: application/json
+
+   {
+     "externalId": "1234",
+     "customer": "Nome do cliente",
+     "phone": "83999990000",
+     "address": "Rua, número, bairro, cidade - PB",
+     "cep": "58000-000",
+     "reference": "",
+     "notes": ""
+   }
+   ```
+
+- `externalId` é obrigatório e é a chave de idempotência: repetir a chamada com o mesmo valor devolve o pedido existente (`duplicates: 1`) em vez de duplicar.
+- Aceita um objeto ou `{ "orders": [ ... ] }` (até 60).
+- O pedido entra como pendente e sem coordenadas; o painel geocodifica ao abrir, como já faz com pedidos manuais.
+- Não bloqueia uma entrega em andamento: o pedido novo é inserido e a sequência atual é preservada.
+- Resposta: `{ "ok": true, "routeId": "...", "created": 1, "duplicates": 0 }`.
+- Rode a migração `0006_order_external_id.sql` antes de usar (`npm run db:migrate` ou `db:migrate:remote`).
+
 ## Regras do sistema
 
 - Cada rota tem um token aleatório para o motoboy e cada pedido tem um token aleatório para o cliente.
-- O painel usa senha com hash PBKDF2 e sessões de 30 dias.
+- O painel usa senha com hash PBKDF2 e sessões de 30 dias. Vale **uma sessão por vez**: entrar em outro dispositivo encerra a anterior.
 - O servidor permite **uma entrega “Em rota” por vez**; a segunda tentativa retorna erro e a interface orienta a finalizar a atual. A transição é condicional no banco, então dois cliques simultâneos não abrem duas entregas.
 - Pedidos **em rota** ou **entregues** não podem ser editados nem excluídos, e a rota não pode ser excluída enquanto houver entrega ativa.
 - Adicionar, editar ou excluir pedidos invalida o plano: a sequência e a otimização são limpas e o painel pede um novo cálculo.
@@ -211,4 +245,4 @@ Cloudflare Workers Free e D1 Free são suficientes para uma loja com dezenas de 
 
 ## Versão 1
 
-A versão anterior, que funciona só com `localStorage` (sem servidor), foi movida para `legacy/solo/` e não é mais publicada. Ela guardava dados no navegador e ficou fora do deploy para evitar exposição de dados antigos.
+A versão anterior, que funcionava só com `localStorage` (sem servidor), foi removida do repositório. Ela guardava dados no navegador e não é mais publicada.

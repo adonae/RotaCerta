@@ -56,7 +56,6 @@ export function icon(name, cls = '') {
 /* ------------------------------- helpers ---------------------------- */
 
 export const $ = (sel, root = document) => root.querySelector(sel);
-export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 export function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({
@@ -530,21 +529,4 @@ export function geometryLatLngs(geometry) {
   return geometry.coordinates
     .filter((c) => Array.isArray(c) && c.length >= 2)
     .map((c) => [Number(c[1]), Number(c[0])]);
-}
-
-export function safeJson(key, fallback = null) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export function debounce(fn, ms = 250) {
-  let timer;
-  return (...args) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => fn(...args), ms);
-  };
 }
