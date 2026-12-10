@@ -5,15 +5,10 @@
    acompanhamento). Não depende do estado da tela.
    ============================================================ */
 
-import { formatCep } from './common.js';
+import { formatCep, validCoord } from './common.js';
 
 export function hasCoords(point) {
-  if (!point) return false;
-  const { lat, lng } = point;
-  if (lat === null || lat === undefined || lat === '' || lng === null || lng === undefined || lng === '') {
-    return false;
-  }
-  return Number.isFinite(Number(lat)) && Number.isFinite(Number(lng));
+  return Boolean(point) && validCoord(point.lat) && validCoord(point.lng);
 }
 
 /* ------------------------------ geocodificação ---------------------- */

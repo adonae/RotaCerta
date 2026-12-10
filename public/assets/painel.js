@@ -3,9 +3,9 @@
    ============================================================ */
 
 import {
-  $, $$, api, clearToken, setToken, getToken, icon, esc, toast,
+  $, api, clearToken, setToken, getToken, icon, esc, toast,
   showDialog, confirmDialog, openProgress, copyText,
-  formatDate, formatTime, formatDateTime, formatDistance, formatDuration,
+  formatDateTime, formatDistance, formatDuration,
   formatLongDate, routeDateLabel, timeAgo, todayISO, statusChip, routeStatusChip,
   formatCep, firstName, statusLabel,
   initials, waLink, mapsLink, ensureLeaflet, createMap, stopIcon, pickupIcon,

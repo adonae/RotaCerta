@@ -268,6 +268,57 @@ test('integração rejeita chave inválida', async () => {
   assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM routes').get().n, 0);
 });
 
+test('excluir rota apaga as fotos das entregas', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+  seedOrder(env, 'or_cccc01', 'P-001');
+  env._db
+    .prepare("UPDATE orders SET status = 'delivered', photo_key = 'k1' WHERE id = 'or_cccc01'")
+    .run();
+  env._photos.set('k1', Buffer.from('x'));
+
+  const token = 'sess-' + 'b'.repeat(30);
+  const now = new Date().toISOString();
+  env._db
+    .prepare('INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)')
+    .run(await sha256Hex(token), now, new Date(Date.now() + 86400000).toISOString());
+
+  const res = await call(
+    env,
+    new Request('http://test/api/routes/rt_test1', {
+      method: 'DELETE',
+      headers: { authorization: 'Bearer ' + token }
+    })
+  );
+  assert.equal(res.status, 200);
+  assert.equal(env._photos.size, 0);
+  assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM routes').get().n, 0);
+});
+
+test('otimizar rejeita rota sem coordenada de retirada (null não vira 0,0)', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+  seedOrder(env, 'or_dddd01', 'P-001');
+  env._db.prepare("UPDATE orders SET lat = -7.13, lng = -34.84 WHERE id = 'or_dddd01'").run();
+
+  const token = 'sess-' + 'c'.repeat(30);
+  const now = new Date().toISOString();
+  env._db
+    .prepare('INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)')
+    .run(await sha256Hex(token), now, new Date(Date.now() + 86400000).toISOString());
+
+  const res = await call(
+    env,
+    new Request('http://test/api/routes/rt_test1/optimize', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: '{}'
+    })
+  );
+  assert.equal(res.status, 400);
+  assert.match(res.body.error, /retirada/);
+});
+
 test('integração insere mesmo com entrega ativa e preserva a sequência', async () => {
   const env = makeEnv();
   seedRoute(env);

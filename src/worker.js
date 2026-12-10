@@ -30,6 +30,7 @@ import {
   safeEqual,
   setSetting,
   sha256Hex,
+  STATUS_COUNTS,
   text,
   todayDate,
   verifyPassword,
@@ -225,8 +226,8 @@ function publicSettings(s) {
     driverName: s.driver_name || 'Entregador',
     driverPhone: s.driver_phone || '',
     pickupAddress: s.pickup_address || '',
-    pickupLat: Number(s.pickup_lat) || null,
-    pickupLng: Number(s.pickup_lng) || null,
+    pickupLat: coord(s.pickup_lat, -90, 90),
+    pickupLng: coord(s.pickup_lng, -180, 180),
     city: s.city || 'João Pessoa, PB'
   };
 }
@@ -294,8 +295,8 @@ function mapRoute(r) {
     date: r.route_date,
     status: r.status,
     pickupAddress: r.pickup_address,
-    pickupLat: Number(r.pickup_lat) || null,
-    pickupLng: Number(r.pickup_lng) || null,
+    pickupLat: coord(r.pickup_lat, -90, 90),
+    pickupLng: coord(r.pickup_lng, -180, 180),
     distanceM: r.distance_m === null || r.distance_m === undefined ? null : Number(r.distance_m),
     durationS: r.duration_s === null || r.duration_s === undefined ? null : Number(r.duration_s),
     geometry: parseGeometry(r.geometry),
@@ -379,28 +380,11 @@ function decodePhoto(body) {
   return { mime, bytes, data };
 }
 
-async function readJsonPhoto(request) {
-  const declared = Number(request.headers.get('content-length') || 0);
-  if (declared > PHOTO_JSON_LIMIT) {
-    throw new HttpError(413, 'A foto é muito grande. Tente novamente.', 'photo_too_large');
-  }
-  let raw;
-  try {
-    raw = await request.text();
-  } catch {
-    throw new HttpError(400, 'Dados inválidos.');
-  }
-  if (raw.length > PHOTO_JSON_LIMIT) {
-    throw new HttpError(413, 'A foto é muito grande. Tente novamente.', 'photo_too_large');
-  }
-  let data;
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    throw new HttpError(400, 'Dados inválidos.');
-  }
-  if (!data || typeof data !== 'object') throw new HttpError(400, 'Dados inválidos.');
-  return data;
+function readJsonPhoto(request) {
+  return readJson(request, {
+    limit: PHOTO_JSON_LIMIT,
+    tooLarge: () => new HttpError(413, 'A foto é muito grande. Tente novamente.', 'photo_too_large')
+  });
 }
 
 async function orderPhoto(env, id) {
@@ -433,16 +417,7 @@ async function orderPhoto(env, id) {
 }
 
 async function routeStats(env, routeId) {
-  const row = await first(
-    env,
-    `SELECT
-       COUNT(*) AS total,
-       SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
-       SUM(CASE WHEN status = 'en_route' THEN 1 ELSE 0 END) AS en_route,
-       SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered
-     FROM orders WHERE route_id = ?`,
-    routeId
-  );
+  const row = await first(env, `SELECT ${STATUS_COUNTS} FROM orders WHERE route_id = ?`, routeId);
   return {
     total: Number(row?.total || 0),
     pending: Number(row?.pending || 0),
@@ -454,12 +429,13 @@ async function routeStats(env, routeId) {
 async function listRoutes(env) {
   const rows = await all(
     env,
-    `SELECT r.*,
-       (SELECT COUNT(*) FROM orders o WHERE o.route_id = r.id) AS total,
-       (SELECT COUNT(*) FROM orders o WHERE o.route_id = r.id AND o.status = 'pending') AS pending,
-       (SELECT COUNT(*) FROM orders o WHERE o.route_id = r.id AND o.status = 'en_route') AS en_route,
-       (SELECT COUNT(*) FROM orders o WHERE o.route_id = r.id AND o.status = 'delivered') AS delivered
+    `SELECT r.*, s.total, s.pending, s.en_route, s.delivered
      FROM routes r
+     LEFT JOIN (
+       SELECT route_id, ${STATUS_COUNTS}
+       FROM orders
+       GROUP BY route_id
+     ) s ON s.route_id = r.id
      ORDER BY r.route_date DESC, r.created_at DESC
      LIMIT 60`
   );
@@ -576,6 +552,11 @@ async function deleteRoute(env, id) {
   if (!isId(id)) throw new HttpError(404, 'Rota não encontrada.');
   const route = await first(env, 'SELECT id FROM routes WHERE id = ?', id);
   if (!route) throw new HttpError(404, 'Rota não encontrada.');
+  const photos = await all(
+    env,
+    'SELECT photo_key FROM orders WHERE route_id = ? AND photo_key IS NOT NULL',
+    id
+  );
   const removed = await run(
     env,
     `DELETE FROM routes
@@ -598,10 +579,41 @@ async function deleteRoute(env, id) {
     }
     throw new HttpError(404, 'Rota não encontrada.');
   }
+  for (const row of photos) {
+    try {
+      await env.PHOTOS.delete(row.photo_key);
+    } catch (err) {
+      console.warn('Não foi possível apagar a foto da rota excluída:', err);
+    }
+  }
   return json({ ok: true });
 }
 
 /* ------------------------------- pedidos ----------------------------- */
+
+function prepareOrders(list, { requireExternalId = false } = {}) {
+  const prepared = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const externalId = text(raw.externalId, 100);
+    if (requireExternalId && !externalId) throw new HttpError(400, 'externalId é obrigatório.');
+    const customer = text(raw.customer, 100);
+    const address = text(raw.address, 240);
+    if (!customer) throw new HttpError(400, 'Todo pedido precisa do nome do cliente.');
+    if (!address) throw new HttpError(400, `Informe o endereço de ${customer}.`);
+    const item = {
+      customer,
+      address,
+      cep: cleanCep(raw.cep),
+      phone: cleanPhone(raw.phone),
+      reference: text(raw.reference, 160),
+      notes: text(raw.notes, 200)
+    };
+    if (requireExternalId) item.externalId = externalId;
+    prepared.push(item);
+  }
+  return prepared;
+}
 
 async function insertPreparedOrders(env, routeId, prepared, { invalidate = true } = {}) {
   const now = nowIso();
@@ -708,25 +720,7 @@ async function integrationOrders(request, env) {
   if (!list.length) throw new HttpError(400, 'Nenhum pedido para importar.');
   if (list.length > 60) throw new HttpError(400, 'Importe no máximo 60 pedidos por vez.');
 
-  const prepared = [];
-  for (const raw of list) {
-    if (!raw || typeof raw !== 'object') continue;
-    const externalId = text(raw.externalId, 100);
-    const customer = text(raw.customer, 100);
-    const address = text(raw.address, 240);
-    if (!externalId) throw new HttpError(400, 'externalId é obrigatório.');
-    if (!customer) throw new HttpError(400, 'Todo pedido precisa do nome do cliente.');
-    if (!address) throw new HttpError(400, `Informe o endereço de ${customer}.`);
-    prepared.push({
-      externalId,
-      customer,
-      address,
-      cep: cleanCep(raw.cep),
-      phone: cleanPhone(raw.phone),
-      reference: text(raw.reference, 160),
-      notes: text(raw.notes, 200)
-    });
-  }
+  const prepared = prepareOrders(list, { requireExternalId: true });
   if (!prepared.length) throw new HttpError(400, 'Nenhum pedido válido foi enviado.');
 
   const route = await routeForToday(env);
@@ -774,22 +768,7 @@ async function addOrders(request, env, routeId) {
   if (!list.length) throw new HttpError(400, 'Nenhum pedido para adicionar.');
   if (list.length > 60) throw new HttpError(400, 'Adicione no máximo 60 pedidos por vez.');
 
-  const prepared = [];
-  for (const raw of list) {
-    if (!raw || typeof raw !== 'object') continue;
-    const customer = text(raw.customer, 100);
-    const address = text(raw.address, 240);
-    if (!customer) throw new HttpError(400, 'Todo pedido precisa do nome do cliente.');
-    if (!address) throw new HttpError(400, `Informe o endereço de ${customer}.`);
-    prepared.push({
-      customer,
-      address,
-      cep: cleanCep(raw.cep),
-      phone: cleanPhone(raw.phone),
-      reference: text(raw.reference, 160),
-      notes: text(raw.notes, 200)
-    });
-  }
+  const prepared = prepareOrders(list);
   if (!prepared.length) throw new HttpError(400, 'Nenhum pedido válido foi enviado.');
 
   await insertPreparedOrders(env, routeId, prepared);
@@ -925,8 +904,8 @@ async function optimizeRoute(request, env, routeId) {
   }
 
   const pickup = {
-    lat: Number(route.pickup_lat),
-    lng: Number(route.pickup_lng)
+    lat: coord(route.pickup_lat, -90, 90),
+    lng: coord(route.pickup_lng, -180, 180)
   };
   if (!hasCoords(pickup)) {
     throw new HttpError(400, 'O endereço de retirada está sem localização. Configure nas opções.');
@@ -1081,8 +1060,8 @@ async function riderRoute(env, token) {
       driverName: settings.driverName,
       driverPhone: settings.driverPhone,
       pickupAddress: route.pickup_address,
-      pickupLat: Number(route.pickup_lat) || null,
-      pickupLng: Number(route.pickup_lng) || null
+      pickupLat: coord(route.pickup_lat, -90, 90),
+      pickupLng: coord(route.pickup_lng, -180, 180)
     }
   });
 }

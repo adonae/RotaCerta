@@ -27,16 +27,26 @@ export function fail(status, message, code = null, details = null) {
   return json({ error: message, code, details }, { status });
 }
 
-export async function readJson(request) {
-  const size = Number(request.headers.get('content-length') || 0);
-  if (size > 96 * 1024) throw new HttpError(413, 'Conteúdo muito grande.');
+const JSON_LIMIT = 96 * 1024;
+
+export async function readJson(request, { limit = JSON_LIMIT, tooLarge = null } = {}) {
+  const tooBig = () => (tooLarge ? tooLarge() : new HttpError(413, 'Conteúdo muito grande.'));
+  if (Number(request.headers.get('content-length') || 0) > limit) throw tooBig();
+  let raw;
   try {
-    const data = await request.json();
-    if (!data || typeof data !== 'object') throw new Error('invalid');
-    return data;
+    raw = await request.text();
   } catch {
     throw new HttpError(400, 'Dados inválidos.');
   }
+  if (raw.length > limit) throw tooBig();
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, 'Dados inválidos.');
+  }
+  if (!data || typeof data !== 'object') throw new HttpError(400, 'Dados inválidos.');
+  return data;
 }
 
 /* ------------------------------- banco ------------------------------- */
@@ -357,6 +367,12 @@ export async function optimizeTrip(start, points) {
 
 /* -------------------------------- rotas ------------------------------ */
 
+export const STATUS_COUNTS = `
+  COUNT(*) AS total,
+  SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+  SUM(CASE WHEN status = 'en_route' THEN 1 ELSE 0 END) AS en_route,
+  SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered`;
+
 export async function invalidatePlan(env, routeId) {
   const now = nowIso();
   await batch(env, [
@@ -374,20 +390,12 @@ export async function invalidatePlan(env, routeId) {
 }
 
 export async function recalcRouteStatus(env, routeId) {
-  const row = await first(
-    env,
-    `SELECT
-       COUNT(*) AS total,
-       SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered,
-       SUM(CASE WHEN status = 'en_route' THEN 1 ELSE 0 END) AS active
-     FROM orders WHERE route_id = ?`,
-    routeId
-  );
+  const row = await first(env, `SELECT ${STATUS_COUNTS} FROM orders WHERE route_id = ?`, routeId);
   const route = await first(env, 'SELECT status, optimized_at FROM routes WHERE id = ?', routeId);
   if (!route) return;
   const total = Number(row?.total || 0);
   const delivered = Number(row?.delivered || 0);
-  const active = Number(row?.active || 0);
+  const active = Number(row?.en_route || 0);
   let status = 'open';
   if (total > 0 && delivered === total) status = 'done';
   else if (active > 0 || delivered > 0) status = 'active';
