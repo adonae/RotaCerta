@@ -9,7 +9,6 @@ import {
   cep as cleanCep,
   coord,
   duplicateCodeError,
-  ensurePassword,
   fail,
   first,
   haversineM,
@@ -39,6 +38,8 @@ import {
 import { BRANCH_STOPS } from './branches.js';
 
 const SESSION_DAYS = 30;
+// Hash válido só para gastar o mesmo tempo de PBKDF2 quando o usuário não existe.
+const DUMMY_HASH = 'pbkdf2$100000$00000000000000000000000000000000$' + '0'.repeat(64);
 
 export default {
   async fetch(request, env, ctx) {
@@ -92,9 +93,23 @@ async function handleApi(request, env, url) {
   // A partir daqui, tudo exige sessão do painel.
   const session = await requireAuth(request, env);
 
-  if (path === '/api/me' && method === 'GET') return me(env);
-  if (path === '/api/settings' && method === 'PUT') return updateSettings(request, env);
+  if (path === '/api/me' && method === 'GET') return me(env, session);
   if (path === '/api/password' && method === 'POST') return changePassword(request, env, session);
+  if (path === '/api/settings' && method === 'PUT') return updateSettings(request, env);
+
+  if (path === '/api/users' && method === 'GET') {
+    requireAdmin(session);
+    return listUsers(env);
+  }
+  if (path === '/api/users' && method === 'POST') {
+    requireAdmin(session);
+    return createUser(request, env);
+  }
+  m = path.match(/^\/api\/users\/([A-Za-z0-9_-]+)$/);
+  if (m && method === 'DELETE') {
+    requireAdmin(session);
+    return deleteUser(env, session, m[1]);
+  }
 
   if (path === '/api/routes' && method === 'GET') return listRoutes(env);
   if (path === '/api/routes' && method === 'POST') return createRoute(request, env);
@@ -133,18 +148,38 @@ async function requireAuth(request, env) {
   const tokenHash = await sha256Hex(token);
   const session = await first(
     env,
-    'SELECT token_hash, expires_at FROM sessions WHERE token_hash = ? AND expires_at > ?',
+    `SELECT s.token_hash, s.user_id, u.username, u.role, u.is_default
+       FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ? AND s.expires_at > ?`,
     tokenHash,
     nowIso()
   );
   if (!session) throw new HttpError(401, 'Sessão expirada. Entre novamente.', 'unauthorized');
-  return { tokenHash, token };
+  return {
+    tokenHash,
+    token,
+    user: {
+      id: session.user_id,
+      username: session.username,
+      role: session.role,
+      isDefault: session.is_default === 1
+    }
+  };
+}
+
+function requireAdmin(session) {
+  if (session.user?.role !== 'admin') {
+    throw new HttpError(403, 'Apenas o administrador pode gerenciar usuários.', 'forbidden');
+  }
 }
 
 async function login(request, env) {
   const body = await readJson(request);
+  const username = String(body.username || '').trim().toLowerCase();
   const password = String(body.password || '');
-  if (!password || password.length > 200) throw new HttpError(400, 'Informe a senha.');
+  if (!username || !password || password.length > 200) {
+    throw new HttpError(400, 'Informe usuário e senha.');
+  }
 
   const ip =
     request.headers.get('CF-Connecting-IP') ||
@@ -161,8 +196,9 @@ async function login(request, env) {
     throw new HttpError(429, 'Muitas tentativas. Aguarde 15 minutos e tente novamente.');
   }
 
-  const { hash, isDefault } = await ensurePassword(env);
-  const ok = await verifyPassword(password, hash);
+  await ensureUsers(env);
+  const user = await first(env, 'SELECT * FROM users WHERE username = ?', username);
+  const ok = await verifyPassword(password, user?.password_hash || DUMMY_HASH);
   await run(
     env,
     'INSERT INTO auth_attempts (ip, ok, created_at) VALUES (?, ?, ?)',
@@ -170,33 +206,83 @@ async function login(request, env) {
     ok ? 1 : 0,
     nowIso()
   );
+  // Poda contínua, inclusive em tentativas falhas: a janela do bloqueio é de
+  // 15 min, então 1h de histórico é suficiente e evita crescimento sem fim.
+  await run(
+    env,
+    'DELETE FROM auth_attempts WHERE created_at < ?',
+    new Date(Date.now() - 60 * 60 * 1000).toISOString()
+  );
 
-  if (!ok) throw new HttpError(401, 'Senha incorreta.', 'bad_password');
+  if (!ok || !user) throw new HttpError(401, 'Usuário ou senha incorretos.', 'bad_password');
 
   const token = 'rc_' + newToken(24);
   const tokenHash = await sha256Hex(token);
   const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400000).toISOString();
   await run(
     env,
-    'INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)',
+    'INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)',
     tokenHash,
+    user.id,
     nowIso(),
     expiresAt
   );
-  await run(env, 'DELETE FROM sessions WHERE expires_at < ?', nowIso());
+  // Uma sessão por vez por usuário: entrar de novo encerra as anteriores.
   await run(
     env,
-    'DELETE FROM auth_attempts WHERE created_at < ?',
-    new Date(Date.now() - 7 * 86400000).toISOString()
+    'DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?',
+    user.id,
+    tokenHash
   );
 
   const settings = await getSettings(env);
   return json({
     token,
     expiresAt,
-    isDefaultPassword: isDefault,
+    user: { id: user.id, username: user.username, role: user.role },
+    isDefaultPassword: user.is_default === 1,
     settings: publicSettings(settings)
   });
+}
+
+function normalizeUsername(value) {
+  return String(value ?? '').trim().toLowerCase();
+}
+
+// Garante o admin: migra a senha única antiga na primeira vez e serve de
+// recuperação quando a linha é apagada (o segredo ADMIN_PASSWORD volta a valer).
+async function ensureUsers(env) {
+  const existing = await first(env, "SELECT id FROM users WHERE username = 'admin'");
+  if (existing) return;
+
+  const settings = await getSettings(env);
+  let hash = settings.password_hash;
+  let isDefault = settings.password_is_default === '1';
+  if (!hash) {
+    const initial = String(env.ADMIN_PASSWORD ?? '');
+    if (!initial.trim()) {
+      throw new HttpError(
+        503,
+        'Painel não configurado: defina o segredo ADMIN_PASSWORD antes do primeiro login.',
+        'admin_password_missing'
+      );
+    }
+    hash = await hashPassword(initial);
+    isDefault = true;
+  }
+
+  const now = nowIso();
+  await run(
+    env,
+    `INSERT OR IGNORE INTO users
+       (id, username, password_hash, role, is_default, created_at, updated_at)
+     VALUES (?, 'admin', ?, 'admin', ?, ?, ?)`,
+    'us_' + newToken(8),
+    hash,
+    isDefault ? 1 : 0,
+    now,
+    now
+  );
 }
 
 async function logout(request, env) {
@@ -209,12 +295,13 @@ async function logout(request, env) {
   return json({ ok: true });
 }
 
-async function me(env) {
+async function me(env, session) {
   const settings = await getSettings(env);
   return json({
     ok: true,
+    user: { id: session.user.id, username: session.user.username, role: session.user.role },
     settings: publicSettings(settings),
-    isDefaultPassword: settings.password_is_default === '1'
+    isDefaultPassword: session.user.isDefault
   });
 }
 
@@ -268,20 +355,111 @@ async function updateSettings(request, env) {
   return json({ ok: true, settings: publicSettings(settings) });
 }
 
+function passwordProblem(value) {
+  if (value.length < 6) return 'A nova senha precisa ter pelo menos 6 caracteres.';
+  if (!/[a-z]/.test(value)) return 'Inclua ao menos uma letra minúscula na nova senha.';
+  if (!/[A-Z]/.test(value)) return 'Inclua ao menos uma letra maiúscula na nova senha.';
+  if (!/[^A-Za-z0-9]/.test(value)) return 'Inclua ao menos um caractere especial (ex.: ! @ # $ %).';
+  return null;
+}
+
 async function changePassword(request, env, session) {
   const body = await readJson(request);
   const current = String(body.currentPassword || '');
   const next = String(body.newPassword || '');
-  if (next.length < 6) throw new HttpError(400, 'A nova senha precisa ter pelo menos 6 caracteres.');
   if (next.length > 200) throw new HttpError(400, 'Senha muito longa.');
-  const settings = await getSettings(env);
-  const ok = await verifyPassword(current, settings.password_hash);
+  const problem = passwordProblem(next);
+  if (problem) throw new HttpError(400, problem, 'weak_password');
+  const user = await first(env, 'SELECT password_hash FROM users WHERE id = ?', session.user.id);
+  const ok = await verifyPassword(current, user?.password_hash || '');
   if (!ok) throw new HttpError(400, 'Senha atual incorreta.');
 
   const hash = await hashPassword(next);
-  await setSetting(env, 'password_hash', hash);
-  await setSetting(env, 'password_is_default', '0');
-  await run(env, 'DELETE FROM sessions WHERE token_hash <> ?', session.tokenHash);
+  await run(
+    env,
+    'UPDATE users SET password_hash = ?, is_default = 0, updated_at = ? WHERE id = ?',
+    hash,
+    nowIso(),
+    session.user.id
+  );
+  await run(
+    env,
+    'DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?',
+    session.user.id,
+    session.tokenHash
+  );
+  return json({ ok: true });
+}
+
+/* -------------------------------- usuários --------------------------- */
+
+function mapUser(u) {
+  return {
+    id: u.id,
+    username: u.username,
+    role: u.role,
+    isDefault: u.is_default === 1,
+    createdAt: u.created_at
+  };
+}
+
+async function listUsers(env) {
+  const rows = await all(env, 'SELECT * FROM users ORDER BY created_at');
+  return json({ users: rows.map(mapUser) });
+}
+
+async function createUser(request, env) {
+  const body = await readJson(request);
+  const username = normalizeUsername(body.username);
+  if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+    throw new HttpError(
+      400,
+      'Usuário inválido: use de 3 a 32 caracteres (letras, números, ponto, hífen ou _).'
+    );
+  }
+  const password = String(body.password || '');
+  const problem = passwordProblem(password);
+  if (problem) throw new HttpError(400, problem, 'weak_password');
+
+  const now = nowIso();
+  try {
+    await run(
+      env,
+      `INSERT INTO users (id, username, password_hash, role, is_default, created_at, updated_at)
+       VALUES (?, ?, ?, 'staff', 0, ?, ?)`,
+      'us_' + newToken(8),
+      username,
+      await hashPassword(password),
+      now,
+      now
+    );
+  } catch (err) {
+    if (/UNIQUE constraint failed/i.test(String(err?.message || err))) {
+      throw new HttpError(409, 'Já existe um usuário com esse nome.', 'duplicate_user');
+    }
+    throw err;
+  }
+  const user = await first(env, 'SELECT * FROM users WHERE username = ?', username);
+  return json({ ok: true, user: mapUser(user) }, { status: 201 });
+}
+
+async function deleteUser(env, session, id) {
+  if (!isId(id)) throw new HttpError(404, 'Usuário não encontrado.');
+  const user = await first(env, 'SELECT * FROM users WHERE id = ?', id);
+  if (!user) throw new HttpError(404, 'Usuário não encontrado.');
+  if (user.id === session.user.id) {
+    throw new HttpError(409, 'Você não pode excluir o próprio usuário.', 'self_delete');
+  }
+  if (user.role === 'admin') {
+    const admins = await first(env, "SELECT COUNT(*) AS n FROM users WHERE role = 'admin'");
+    if (Number(admins?.n || 0) <= 1) {
+      throw new HttpError(409, 'Mantenha ao menos um administrador ativo.', 'last_admin');
+    }
+  }
+  await batch(env, [
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id)
+  ]);
   return json({ ok: true });
 }
 

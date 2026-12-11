@@ -4,7 +4,7 @@ Sistema de entregas para loja e motoboy, com rota otimizada, link individual par
 
 ## Como funciona
 
-1. A loja entra no painel com senha e cria a rota do dia.
+1. A loja entra no painel com usuário e senha e cria a rota do dia. O administrador cadastra os funcionários em **Configurações → Funcionários**.
 2. Cadastra os pedidos (nome, telefone, CEP, endereço e referência).
 3. Toda rota já nasce com as duas filiais (Loja Bancários e Loja Manaíra) como paradas fixas.
 4. O sistema busca os endereços no mapa e calcula a melhor ordem de entrega partindo do ponto de retirada, incluindo as filiais junto com as entregas.
@@ -20,7 +20,7 @@ Não há controle financeiro nem valores de pedido.
 ```
 public/                 interface publicada
   index.html            página inicial
-  painel.html           painel da loja (senha)
+  painel.html           painel da loja e dos funcionários (usuário e senha)
   rota.html             rota do motoboy (link com token)
   acompanhar.html       acompanhamento do cliente (link com token)
   robots.txt            bloqueia indexação das páginas privadas
@@ -42,6 +42,9 @@ migrations/
   0003_delivery_photo.sql  referência da foto de entrega
   0004_route_branches.sql  paradas fixas das filiais
   0005_order_code_unique.sql  código único por rota
+  0006_order_external_id.sql  id externo vindo da integração
+  0007_drop_events.sql    remove a tabela de eventos
+  0008_users.sql          usuários do painel (admin e funcionários)
 wrangler.jsonc          configuração do Worker + D1 + KV + assets
 ```
 
@@ -57,7 +60,7 @@ npm run dev
 
 Abra `http://localhost:8787/painel`.
 
-A senha local inicial está em `.dev.vars` (`ADMIN_PASSWORD=rotacerta`). Na primeira entrada, ela é convertida em hash e salva no D1 local. Enquanto a senha não for alterada dentro do painel, aparece um aviso de **senha inicial em uso**. Altere em **Configurações**.
+A senha local inicial está em `.dev.vars` (`ADMIN_PASSWORD=rotacerta`) e o usuário é **admin**. Na primeira entrada, ela é convertida em hash e salva no D1 local. Enquanto a senha não for alterada dentro do painel, aparece um aviso de **senha inicial em uso**. Altere em **Configurações**.
 
 ### Testes automatizados (opcional)
 
@@ -127,7 +130,7 @@ npx wrangler secret put ADMIN_PASSWORD
 npm run deploy
 ```
 
-9. Acesse `https://rotacerta.SEU-SUBDOMINIO.workers.dev/painel`, entre com a senha definida e troque-a em **Configurações**.
+9. Acesse `https://rotacerta.SEU-SUBDOMINIO.workers.dev/painel`, entre com o usuário **admin** e a senha definida, e troque a senha em **Configurações**. Depois crie os funcionários em **Configurações → Funcionários**.
 
 > O endereço `workers.dev` é fixo e HTTPS. Para usar domínio próprio, configure uma rota/custom domain no painel da Cloudflare.
 
@@ -209,7 +212,9 @@ Quando o pedido é gerado no sistema da loja, uma chamada HTTP cria o pedido na 
 ## Regras do sistema
 
 - Cada rota tem um token aleatório para o motoboy e cada pedido tem um token aleatório para o cliente.
-- O painel usa senha com hash PBKDF2 e sessões de 30 dias. Vale **uma sessão por vez**: entrar em outro dispositivo encerra a anterior.
+- O painel usa usuário e senha com hash PBKDF2 e sessões de 30 dias. Vale **uma sessão por vez por usuário**: entrar de novo encerra as sessões anteriores daquele usuário.
+- Só o administrador gerencia usuários. Funcionários usam o mesmo painel, com todas as funções de rota, mas não veem a seção **Funcionários** e recebem **403** nas rotas de usuários.
+- A senha exige no mínimo 6 caracteres, com ao menos uma letra minúscula, uma maiúscula e um caractere especial.
 - O servidor permite **uma entrega “Em rota” por vez**; a segunda tentativa retorna erro e a interface orienta a finalizar a atual. A transição é condicional no banco, então dois cliques simultâneos não abrem duas entregas.
 - Pedidos **em rota** ou **entregues** não podem ser editados nem excluídos, e a rota não pode ser excluída enquanto houver entrega ativa.
 - Adicionar, editar ou excluir pedidos invalida o plano: a sequência e a otimização são limpas e o painel pede um novo cálculo.
@@ -230,14 +235,16 @@ Quando o pedido é gerado no sistema da loja, uma chamada HTTP cria o pedido na 
 - Nunca compartilhe o link do motoboy com clientes: ele mostra todas as paradas.
 - O link do cliente mostra apenas o próprio pedido, o nome do entregador e a posição durante a entrega.
 - Defina `ADMIN_PASSWORD` antes do primeiro login e troque a senha inicial antes de usar em produção. Sem hash no banco e sem o segredo, o login responde **503** em vez de usar uma senha padrão.
-- Para recuperar o acesso caso esqueça a senha:
-  - redefina `ADMIN_PASSWORD` com `npx wrangler secret put ADMIN_PASSWORD`; e
-  - apague o hash salvo no banco:
+- Para recuperar o acesso caso esqueça a senha do **admin**:
+  - redefina `ADMIN_PASSWORD` com `npx wrangler secret put ADMIN_PASSWORD`;
+  - apague o admin e o hash antigo, para que o segredo volte a valer:
     ```bash
+    npx wrangler d1 execute DB --remote --command "DELETE FROM users WHERE username='admin'"
     npx wrangler d1 execute DB --remote --command "UPDATE settings SET value='' WHERE key='password_hash'"
     npx wrangler d1 execute DB --remote --command "UPDATE settings SET value='1' WHERE key='password_is_default'"
     ```
-  - no próximo login, a senha do segredo será aplicada novamente. Se o segredo não estiver definido, o login continua retornando 503.
+  - no próximo login, o admin é recriado com a senha do segredo. Se o segredo não estiver definido, o login continua retornando 503.
+- Funcionários que esqueceram a senha são recriados pelo administrador (não há tela de redefinição): exclua o usuário e cadastre de novo.
 
 ## Limites do plano gratuito
 

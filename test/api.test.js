@@ -95,6 +95,23 @@ function seedOrder(env, id, code, kind = 'delivery') {
     .run(id, 'tok_' + id, code, 'Cliente ' + code, kind, now, now);
 }
 
+async function seedUser(env, { id = 'us_admin', username = 'admin', password = 'segredo', role = 'admin' } = {}) {
+  const now = new Date().toISOString();
+  env._db
+    .prepare(
+      'INSERT INTO users (id, username, password_hash, role, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)'
+    )
+    .run(id, username, await hashPassword(password), role, now, now);
+  return id;
+}
+
+async function seedSession(env, userId, token) {
+  env._db
+    .prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+    .run(await sha256Hex(token), userId, new Date().toISOString(), new Date(Date.now() + 86400000).toISOString());
+  return token;
+}
+
 function post(pathname, body) {
   const init = { method: 'POST' };
   if (body !== undefined) {
@@ -176,25 +193,165 @@ test('login com senha errada não cria sessão; correta cria', async () => {
     .prepare('UPDATE settings SET value = ? WHERE key = ?')
     .run(await hashPassword('segredo'), 'password_hash');
 
-  let res = await call(env, post('/api/login', { password: 'errada' }));
+  let res = await call(env, post('/api/login', { password: 'segredo' }));
+  assert.equal(res.status, 400);
+
+  res = await call(env, post('/api/login', { username: 'admin', password: 'errada' }));
   assert.equal(res.status, 401);
   assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 0);
 
-  res = await call(env, post('/api/login', { password: 'segredo' }));
+  res = await call(env, post('/api/login', { username: 'admin', password: 'segredo' }));
   assert.equal(res.status, 200);
   assert.ok(res.body.token);
+  assert.equal(res.body.user.username, 'admin');
+  assert.equal(res.body.user.role, 'admin');
   assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 1);
+});
+
+test('novo login encerra as sessões anteriores', async () => {
+  const env = makeEnv();
+  env._db
+    .prepare('UPDATE settings SET value = ? WHERE key = ?')
+    .run(await hashPassword('segredo123'), 'password_hash');
+
+  const first = await call(env, post('/api/login', { username: 'admin', password: 'segredo123' }));
+  assert.equal(first.status, 200);
+  const second = await call(env, post('/api/login', { username: 'admin', password: 'segredo123' }));
+  assert.equal(second.status, 200);
+  assert.notEqual(first.body.token, second.body.token);
+  assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 1);
+
+  const me = (token) =>
+    new Request('http://test/api/me', { headers: { authorization: 'Bearer ' + token } });
+  assert.equal((await call(env, me(first.body.token))).status, 401);
+  assert.equal((await call(env, me(second.body.token))).status, 200);
+});
+
+test('troca de senha exige maiúscula, minúscula e caractere especial', async () => {
+  const env = makeEnv();
+  const userId = await seedUser(env, { username: 'admin', password: 'atual12345' });
+  const token = await seedSession(env, userId, 'sess-' + 'd'.repeat(30));
+
+  const change = (newPassword) =>
+    new Request('http://test/api/password', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify({ currentPassword: 'atual12345', newPassword })
+    });
+
+  let res = await call(env, change('Ab@1'));
+  assert.equal(res.status, 400);
+
+  res = await call(env, change('abcdef@'));
+  assert.equal(res.status, 400);
+  assert.equal(res.body.code, 'weak_password');
+
+  res = await call(env, change('ABCDEF@'));
+  assert.equal(res.status, 400);
+
+  res = await call(env, change('Abcdefg'));
+  assert.equal(res.status, 400);
+
+  res = await call(env, change('Forte@1'));
+  assert.equal(res.status, 200);
+});
+
+test('admin cria funcionário que acessa o painel, mas não gerencia usuários', async () => {
+  const env = makeEnv();
+  const adminId = await seedUser(env, { password: 'Admin@123' });
+  const token = await seedSession(env, adminId, 'sess-' + 'e'.repeat(30));
+  const auth = { 'content-type': 'application/json', authorization: 'Bearer ' + token };
+
+  let res = await call(
+    env,
+    new Request('http://test/api/users', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ username: 'maria', password: 'Senha@1' })
+    })
+  );
+  assert.equal(res.status, 201);
+  assert.equal(res.body.user.role, 'staff');
+
+  res = await call(
+    env,
+    new Request('http://test/api/users', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ username: 'maria', password: 'Senha@1' })
+    })
+  );
+  assert.equal(res.status, 409);
+  assert.equal(res.body.code, 'duplicate_user');
+
+  const login = await call(env, post('/api/login', { username: 'maria', password: 'Senha@1' }));
+  assert.equal(login.status, 200);
+  assert.equal(login.body.user.role, 'staff');
+
+  res = await call(
+    env,
+    new Request('http://test/api/users', {
+      headers: { authorization: 'Bearer ' + login.body.token }
+    })
+  );
+  assert.equal(res.status, 403);
+  assert.equal(res.body.code, 'forbidden');
+
+  res = await call(
+    env,
+    new Request('http://test/api/me', {
+      headers: { authorization: 'Bearer ' + login.body.token }
+    })
+  );
+  assert.equal(res.status, 200);
+});
+
+test('admin não exclui a si mesmo e exclusão encerra a sessão', async () => {
+  const env = makeEnv();
+  const adminId = await seedUser(env);
+  const token = await seedSession(env, adminId, 'sess-' + 'f'.repeat(30));
+  const auth = (id) =>
+    new Request('http://test/api/users/' + id, {
+      method: 'DELETE',
+      headers: { authorization: 'Bearer ' + token }
+    });
+
+  let res = await call(env, auth(adminId));
+  assert.equal(res.status, 409);
+  assert.equal(res.body.code, 'self_delete');
+
+  const created = await call(
+    env,
+    new Request('http://test/api/users', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify({ username: 'maria', password: 'Senha@1' })
+    })
+  );
+  assert.equal(created.status, 201);
+  const mariaId = created.body.user.id;
+
+  const mariaLogin = await call(env, post('/api/login', { username: 'maria', password: 'Senha@1' }));
+  assert.equal(mariaLogin.status, 200);
+
+  res = await call(env, auth(mariaId));
+  assert.equal(res.status, 200);
+
+  res = await call(
+    env,
+    new Request('http://test/api/me', {
+      headers: { authorization: 'Bearer ' + mariaLogin.body.token }
+    })
+  );
+  assert.equal(res.status, 401);
 });
 
 test('addOrders numera pedidos em sequência', async () => {
   const env = makeEnv();
   seedRoute(env);
 
-  const token = 'sess-' + 'a'.repeat(30);
-  const now = new Date().toISOString();
-  env._db
-    .prepare('INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)')
-    .run(await sha256Hex(token), now, new Date(Date.now() + 86400000).toISOString());
+  const userId = await seedUser(env);
+  const token = await seedSession(env, userId, 'sess-' + 'a'.repeat(30));
 
   const request = new Request('http://test/api/routes/rt_test1/orders', {
     method: 'POST',
@@ -277,11 +434,8 @@ test('excluir rota apaga as fotos das entregas', async () => {
     .run();
   env._photos.set('k1', Buffer.from('x'));
 
-  const token = 'sess-' + 'b'.repeat(30);
-  const now = new Date().toISOString();
-  env._db
-    .prepare('INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)')
-    .run(await sha256Hex(token), now, new Date(Date.now() + 86400000).toISOString());
+  const userId = await seedUser(env);
+  const token = await seedSession(env, userId, 'sess-' + 'b'.repeat(30));
 
   const res = await call(
     env,
@@ -301,11 +455,8 @@ test('otimizar rejeita rota sem coordenada de retirada (null não vira 0,0)', as
   seedOrder(env, 'or_dddd01', 'P-001');
   env._db.prepare("UPDATE orders SET lat = -7.13, lng = -34.84 WHERE id = 'or_dddd01'").run();
 
-  const token = 'sess-' + 'c'.repeat(30);
-  const now = new Date().toISOString();
-  env._db
-    .prepare('INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)')
-    .run(await sha256Hex(token), now, new Date(Date.now() + 86400000).toISOString());
+  const userId = await seedUser(env);
+  const token = await seedSession(env, userId, 'sess-' + 'c'.repeat(30));
 
   const res = await call(
     env,

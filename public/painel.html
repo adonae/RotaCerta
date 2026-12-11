@@ -33,16 +33,20 @@
         </span>
       </a>
       <h1>Área da loja</h1>
-      <p class="page-sub">Entre com a senha para gerenciar as entregas do dia.</p>
+      <p class="page-sub">Entre com seu usuário e senha para gerenciar as entregas do dia.</p>
       <form id="login-form" class="stack" novalidate>
         <div class="field">
-          <label for="login-password">Senha do painel</label>
+          <label for="login-username">Usuário</label>
+          <input class="input" id="login-username" name="username" type="text" autocomplete="username" placeholder="Seu usuário" required>
+        </div>
+        <div class="field">
+          <label for="login-password">Senha</label>
           <input class="input" id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Digite sua senha" required>
         </div>
         <p class="error" id="login-error" style="font-size:12.5px;color:var(--red);min-height:18px"></p>
         <button class="btn btn--primary btn--lg btn--block" id="login-btn" type="submit">Entrar</button>
       </form>
-      <p class="login-foot">A senha pode ser alterada nas configurações do painel.</p>
+      <p class="login-foot">A senha pode ser alterada nas configurações do painel. Funcionários são criados pelo administrador.</p>
     </div>
   </section>
 

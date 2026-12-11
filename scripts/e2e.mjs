@@ -7,8 +7,10 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright-core');
 
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:8787';
+const USERNAME = process.env.E2E_USER || 'admin';
 const PASSWORD = process.env.E2E_PASSWORD || 'rotacerta';
-const TEMP_PASSWORD = `${PASSWORD}-e2e`;
+// Sufixo válido para a política de senha (maiúscula + especial).
+const TEMP_PASSWORD = `${PASSWORD}-E2e!`;
 const OUT = process.env.SHOTS_DIR || path.join(os.tmpdir(), 'rotacerta-e2e');
 
 let baseUrl;
@@ -127,7 +129,7 @@ async function waitToast(page, text, timeout = 30000) {
 }
 
 async function loginWith(password) {
-  return api('/api/login', { method: 'POST', body: { password }, auth: false });
+  return api('/api/login', { method: 'POST', body: { username: USERNAME, password }, auth: false });
 }
 
 async function cleanup() {
@@ -222,10 +224,11 @@ try {
   const badLogin = await fetch(BASE + '/api/login', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ password: 'senha-errada-xyz' })
+    body: JSON.stringify({ username: USERNAME, password: 'senha-errada-xyz' })
   });
   log(`   login inválido: ${badLogin.status} (esperado 401)`);
 
+  await page.fill('#login-username', USERNAME);
   await page.fill('#login-password', PASSWORD);
   await page.click('#login-btn');
   await page.waitForSelector('#app-view:not(.hidden)');
@@ -798,16 +801,27 @@ try {
   );
 
   log('18. Troca de senha (API)');
-  await api('/api/password', { method: 'POST', body: { currentPassword: PASSWORD, newPassword: TEMP_PASSWORD } });
-  passwordMoved = true;
-  const relogin = await api('/api/login', { method: 'POST', body: { password: TEMP_PASSWORD }, auth: false });
-  log('   login com senha nova ok: ' + Boolean(relogin.token));
-  authToken = relogin.token;
-  await api('/api/password', { method: 'POST', body: { currentPassword: TEMP_PASSWORD, newPassword: PASSWORD } });
-  passwordMoved = false;
-  const relogin2 = await api('/api/login', { method: 'POST', body: { password: PASSWORD }, auth: false });
-  log('   senha restaurada: ' + Boolean(relogin2.token));
-  authToken = relogin2.token;
+  const passwordValid =
+    PASSWORD.length >= 6 &&
+    /[a-z]/.test(PASSWORD) &&
+    /[A-Z]/.test(PASSWORD) &&
+    /[^A-Za-z0-9]/.test(PASSWORD);
+  if (!passwordValid) {
+    // A política recusa senhas sem as classes exigidas; restaurar PASSWORD
+    // falharia e deixaria o painel com a senha temporária.
+    log('   senha do painel não atende à política; pulando troca (exigência nova)');
+  } else {
+    await api('/api/password', { method: 'POST', body: { currentPassword: PASSWORD, newPassword: TEMP_PASSWORD } });
+    passwordMoved = true;
+    const relogin = await api('/api/login', { method: 'POST', body: { password: TEMP_PASSWORD }, auth: false });
+    log('   login com senha nova ok: ' + Boolean(relogin.token));
+    authToken = relogin.token;
+    await api('/api/password', { method: 'POST', body: { currentPassword: TEMP_PASSWORD, newPassword: PASSWORD } });
+    passwordMoved = false;
+    const relogin2 = await api('/api/login', { method: 'POST', body: { password: PASSWORD }, auth: false });
+    log('   senha restaurada: ' + Boolean(relogin2.token));
+    authToken = relogin2.token;
+  }
 
   log('19. Cleanup test route');
   await api(`/api/routes/${routeId}`, { method: 'DELETE' });

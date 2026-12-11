@@ -16,6 +16,7 @@ import {
 } from './geo.js';
 
 const state = {
+  user: null,
   settings: null,
   isDefaultPassword: false,
   routes: [],
@@ -42,6 +43,7 @@ async function init() {
   }
   try {
     const data = await api('/api/me');
+    state.user = data.user || null;
     state.settings = data.settings;
     state.isDefaultPassword = Boolean(data.isDefaultPassword);
     showApp();
@@ -68,14 +70,16 @@ function bindEvents() {
 
 async function onLogin(event) {
   event.preventDefault();
-  const input = $('#login-password');
+  const userInput = $('#login-username');
+  const passInput = $('#login-password');
   const error = $('#login-error');
   const btn = $('#login-btn');
-  const password = input.value;
+  const username = userInput.value.trim();
+  const password = passInput.value;
   error.textContent = '';
-  if (!password) {
-    error.textContent = 'Digite a senha do painel.';
-    input.focus();
+  if (!username || !password) {
+    error.textContent = 'Informe usuário e senha.';
+    (username ? passInput : userInput).focus();
     return;
   }
 
@@ -84,19 +88,20 @@ async function onLogin(event) {
   try {
     const data = await api('/api/login', {
       method: 'POST',
-      body: { password },
+      body: { username, password },
       token: null
     });
     setToken(data.token);
+    state.user = data.user || null;
     state.settings = data.settings;
     state.isDefaultPassword = Boolean(data.isDefaultPassword);
-    input.value = '';
+    passInput.value = '';
     showApp();
   } catch (err) {
-    if (err.status === 401) error.textContent = 'Senha incorreta. Tente novamente.';
+    if (err.status === 401) error.textContent = 'Usuário ou senha incorretos.';
     else if (err.status === 429) error.textContent = err.message;
     else error.textContent = err.message || 'Não foi possível entrar.';
-    input.select();
+    passInput.select();
   } finally {
     btn.disabled = false;
     btn.textContent = 'Entrar';
@@ -110,7 +115,7 @@ function showLogin(message = '') {
   $('#login-view').classList.remove('hidden');
   $('#login-error').textContent = message;
   document.title = 'Entrar · RotaCerta';
-  setTimeout(() => $('#login-password')?.focus(), 80);
+  setTimeout(() => ($('#login-username')?.value ? $('#login-password') : $('#login-username'))?.focus(), 80);
 }
 
 function showApp() {
@@ -130,7 +135,12 @@ function updateSidebar() {
   if (!s) return;
   $('#side-store-name').textContent = s.storeName;
   $('#side-store-addr').textContent = s.pickupAddress;
-  $('#top-avatar').textContent = initials(s.storeName);
+  const avatar = $('#top-avatar');
+  const u = state.user;
+  avatar.textContent = initials(u?.username || s.storeName);
+  avatar.title = u
+    ? `${u.username} · ${u.role === 'admin' ? 'administrador' : 'funcionário'}`
+    : 'Abrir configurações';
 }
 
 function handleHash() {
@@ -143,6 +153,7 @@ function handleHash() {
 function handleApiError(err) {
   if (err?.status === 401) {
     clearToken();
+    state.user = null;
     state.settings = null;
     showLogin('Sua sessão expirou. Entre novamente.');
     return;
@@ -822,6 +833,7 @@ function goRoutes() {
 async function logout() {
   try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
   clearToken();
+  state.user = null;
   state.settings = null;
   state.isDefaultPassword = false;
   state.route = null;
@@ -1639,7 +1651,24 @@ function openSettings() {
           </div>
         </div>
         <button class="btn btn--outline" type="button" id="change-password" style="margin-top:10px">${icon('key')} Alterar senha</button>
-      </div>`,
+      </div>
+
+      ${state.user?.role === 'admin' ? `
+      <div class="settings-section">
+        <h3>Funcionários</h3>
+        <div id="user-list" class="muted" style="font-size:12.5px">Carregando…</div>
+        <div class="form-grid" style="margin-top:12px">
+          <div class="field">
+            <label>Usuário</label>
+            <input class="input" name="newUsername" autocomplete="off" maxlength="32" placeholder="ex.: maria">
+          </div>
+          <div class="field">
+            <label>Senha</label>
+            <input class="input" type="password" name="newUserPassword" autocomplete="new-password" minlength="6">
+          </div>
+        </div>
+        <button class="btn btn--outline" type="button" id="add-user" style="margin-top:10px">${icon('users')} Adicionar funcionário</button>
+      </div>` : ''}`,
     actions: [
       { label: 'Cancelar', variant: 'outline' },
       {
@@ -1714,6 +1743,71 @@ function openSettings() {
         }
       });
 
+      const userList = dialog.querySelector('#user-list');
+      if (userList) {
+        const renderUsers = (users) => {
+          userList.classList.remove('muted');
+          userList.innerHTML = users.map((u) => `
+            <div class="share-order">
+              <div class="share-order__body">
+                <div class="share-order__name">${esc(u.username)}${u.id === state.user.id ? ' (você)' : ''}</div>
+                <div class="share-order__addr">${u.role === 'admin' ? 'Administrador' : 'Funcionário'}</div>
+              </div>
+              ${u.id === state.user.id ? '' : `<div class="share-order__actions"><button class="btn btn--icon is-danger" type="button" data-user-id="${esc(u.id)}" data-username="${esc(u.username)}" title="Excluir usuário" aria-label="Excluir ${esc(u.username)}">${icon('trash')}</button></div>`}
+            </div>`).join('');
+        };
+        const loadUsers = async () => {
+          try {
+            renderUsers((await api('/api/users')).users);
+          } catch (err) {
+            userList.textContent = err?.message || 'Não foi possível carregar os usuários.';
+          }
+        };
+
+        userList.addEventListener('click', async (event) => {
+          const btn = event.target.closest('[data-user-id]');
+          if (!btn) return;
+          const confirmed = await confirmDialog({
+            title: 'Excluir usuário',
+            message: `Excluir <strong>${esc(btn.dataset.username)}</strong>? A sessão dele será encerrada.`,
+            confirmLabel: 'Excluir',
+            tone: 'danger'
+          });
+          if (!confirmed) return;
+          try {
+            await api('/api/users/' + encodeURIComponent(btn.dataset.userId), { method: 'DELETE' });
+            toast('Usuário excluído.', 'success');
+            await loadUsers();
+          } catch (err) {
+            toast(err?.message || 'Não foi possível excluir o usuário.', 'error');
+          }
+        });
+
+        dialog.querySelector('#add-user')?.addEventListener('click', async (event) => {
+          const btn = event.currentTarget;
+          const username = dialog.querySelector('[name="newUsername"]').value.trim();
+          const password = dialog.querySelector('[name="newUserPassword"]').value;
+          if (!username || !password) {
+            toast('Informe usuário e senha do funcionário.', 'error');
+            return;
+          }
+          btn.disabled = true;
+          try {
+            await api('/api/users', { method: 'POST', body: { username, password } });
+            dialog.querySelector('[name="newUsername"]').value = '';
+            dialog.querySelector('[name="newUserPassword"]').value = '';
+            toast('Funcionário criado.', 'success');
+            await loadUsers();
+          } catch (err) {
+            toast(err?.message || 'Não foi possível criar o funcionário.', 'error');
+          } finally {
+            btn.disabled = false;
+          }
+        });
+
+        loadUsers();
+      }
+
       dialog.querySelector('#change-password')?.addEventListener('click', async (event) => {
         const btn = event.currentTarget;
         const currentPassword = dialog.querySelector('[name="currentPassword"]').value;
@@ -1721,7 +1815,7 @@ function openSettings() {
         const confirmPassword = dialog.querySelector('[name="confirmPassword"]').value;
 
         if (newPassword.length < 6) {
-          toast('A nova senha precisa ter pelo menos 6 caracteres.', 'error');
+          toast('A nova senha precisa ter pelo menos 6 caracteres, com maiúscula, minúscula e caractere especial.', 'error');
           return;
         }
         if (newPassword !== confirmPassword) {
@@ -1740,6 +1834,8 @@ function openSettings() {
           dialog.querySelector('[name="newPassword"]').value = '';
           dialog.querySelector('[name="confirmPassword"]').value = '';
           toast('Senha alterada com sucesso.', 'success');
+        } catch (err) {
+          toast(err?.message || 'Não foi possível alterar a senha.', 'error');
         } finally {
           btn.disabled = false;
         }

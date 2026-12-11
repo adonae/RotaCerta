@@ -163,28 +163,6 @@ export async function verifyPassword(password, stored) {
   return safeEqual(calc, parts[3]);
 }
 
-export async function ensurePassword(env) {
-  const settings = await getSettings(env);
-  if (settings.password_hash) {
-    return {
-      hash: settings.password_hash,
-      isDefault: settings.password_is_default === '1'
-    };
-  }
-  const initial = String(env.ADMIN_PASSWORD ?? '');
-  if (!initial.trim()) {
-    throw new HttpError(
-      503,
-      'Painel não configurado: defina o segredo ADMIN_PASSWORD antes do primeiro login.',
-      'admin_password_missing'
-    );
-  }
-  const hash = await hashPassword(initial);
-  await setSetting(env, 'password_hash', hash);
-  await setSetting(env, 'password_is_default', '1');
-  return { hash, isDefault: true };
-}
-
 /* ------------------------------- tokens ------------------------------ */
 
 export function newToken(bytes = 12) {
