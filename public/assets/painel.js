@@ -12,7 +12,8 @@ import {
   riderIcon, fitMap, geometryLatLngs
 } from './common.js';
 import {
-  hasCoords, validCep, buildGeocodeQuery, geocodeQuery, geocodeOrder, wireCepField
+  hasCoords, validCep, buildGeocodeQuery, geocodeQuery, geocodeOrder, wireCepField,
+  composeAddress, splitAddress
 } from './geo.js';
 
 const state = {
@@ -915,7 +916,7 @@ function findOrder(id) {
 /* --------------------------- rascunho de pedido ---------------------- */
 
 const ADD_DRAFT_KEY = 'rotacerta.painel.add-draft.v1';
-const ADD_DRAFT_FIELDS = ['customer', 'phone', 'cep', 'number', 'address', 'reference', 'notes', 'bulk'];
+const ADD_DRAFT_FIELDS = ['customer', 'phone', 'cep', 'street', 'number', 'neighborhood', 'city', 'state', 'reference', 'notes', 'bulk'];
 
 function readAddDraft() {
   try {
@@ -956,6 +957,7 @@ function clearAddDraft() {
 function openAddOrders() {
   if (!state.route) return;
   const draft = readAddDraft() || {};
+  if (draft.address && !draft.street) Object.assign(draft, splitAddress(draft.address));
   const restored = hasDraftData(draft);
   showDialog({
     title: 'Adicionar pedidos',
@@ -984,9 +986,25 @@ function openAddOrders() {
           </div>
         </div>
         <p class="hint field-status" data-cep-status>Digite o CEP para preencher rua, bairro e cidade.</p>
-        <div class="field">
-          <label for="add-address">Endereço de entrega <span>*</span></label>
-          <input class="input" id="add-address" name="address" placeholder="Rua, número, bairro, cidade" maxlength="240" value="${esc(draft.address || '')}">
+        <div class="form-grid">
+          <div class="field">
+            <label for="add-street">Rua <span>*</span></label>
+            <input class="input" id="add-street" name="street" placeholder="Ex.: Rua das Flores" maxlength="100" value="${esc(draft.street || '')}">
+          </div>
+          <div class="field">
+            <label for="add-neighborhood">Bairro</label>
+            <input class="input" id="add-neighborhood" name="neighborhood" placeholder="Ex.: Centro" maxlength="50" value="${esc(draft.neighborhood || '')}">
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="add-city">Cidade</label>
+            <input class="input" id="add-city" name="city" placeholder="Ex.: João Pessoa" maxlength="50" value="${esc(draft.city || '')}">
+          </div>
+          <div class="field">
+            <label for="add-state">Estado</label>
+            <input class="input" id="add-state" name="state" placeholder="UF" maxlength="2" value="${esc(draft.state || '')}">
+          </div>
         </div>
         <div class="form-grid">
           <div class="field">
@@ -1026,10 +1044,17 @@ function openAddOrders() {
             }
           } else {
             const customer = dialog.querySelector('[name="customer"]').value.trim();
-            let address = dialog.querySelector('[name="address"]').value.trim();
+            const value = (name) => dialog.querySelector(`[name="${name}"]`).value.trim();
+            const readAddress = () => composeAddress({
+              street: value('street'),
+              neighborhood: value('neighborhood'),
+              city: value('city'),
+              state: value('state')
+            }, value('number'));
+            let address = readAddress();
             if (!address && dialog.__cepFill) {
               await dialog.__cepFill();
-              address = dialog.querySelector('[name="address"]').value.trim();
+              address = readAddress();
             }
             if (!customer || !address) {
               toast('Informe o nome e o endereço do pedido.', 'error');
@@ -1067,8 +1092,8 @@ function openAddOrders() {
       dialog.addEventListener('change', persist);
 
       const cepEl = dialog.querySelector('[name="cep"]');
-      const addressEl = dialog.querySelector('[name="address"]');
-      if (restored && validCep(cepEl?.value) && !addressEl?.value.trim() && dialog.__cepFill) {
+      const streetEl = dialog.querySelector('[name="street"]');
+      if (restored && validCep(cepEl?.value) && !streetEl?.value.trim() && dialog.__cepFill) {
         dialog.__cepFill();
       }
       if (restored) toast('Rascunho recuperado.', 'info');
@@ -1107,6 +1132,8 @@ function parseBulk(text) {
 function openEditOrder(id) {
   const order = findOrder(id);
   if (!order) return;
+  const addr = splitAddress(order.address);
+  const initialAddress = composeAddress(addr, addr.number);
   showDialog({
     title: `Editar ${order.code}`,
     subtitle: order.customer,
@@ -1122,14 +1149,36 @@ function openEditOrder(id) {
             <input class="input" name="phone" value="${esc(order.phone)}" maxlength="40" inputmode="tel">
           </div>
         </div>
-        <div class="field">
-          <label>CEP</label>
-          <input class="input" name="cep" value="${esc(formatCep(order.cep))}" inputmode="numeric" autocomplete="postal-code" maxlength="9" placeholder="58013-270">
+        <div class="form-grid">
+          <div class="field">
+            <label>CEP</label>
+            <input class="input" name="cep" value="${esc(formatCep(order.cep))}" inputmode="numeric" autocomplete="postal-code" maxlength="9" placeholder="58013-270">
+          </div>
+          <div class="field">
+            <label>Número</label>
+            <input class="input" name="number" value="${esc(addr.number)}" maxlength="20">
+          </div>
         </div>
         <p class="hint field-status" data-cep-status>Digite o CEP para atualizar o endereço automaticamente.</p>
-        <div class="field">
-          <label>Endereço de entrega <span>*</span></label>
-          <input class="input" name="address" value="${esc(order.address)}" maxlength="240">
+        <div class="form-grid">
+          <div class="field">
+            <label>Rua <span>*</span></label>
+            <input class="input" name="street" value="${esc(addr.street)}" maxlength="100">
+          </div>
+          <div class="field">
+            <label>Bairro</label>
+            <input class="input" name="neighborhood" value="${esc(addr.neighborhood)}" maxlength="50">
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>Cidade</label>
+            <input class="input" name="city" value="${esc(addr.city)}" maxlength="50">
+          </div>
+          <div class="field">
+            <label>Estado</label>
+            <input class="input" name="state" value="${esc(addr.state)}" maxlength="2" placeholder="UF">
+          </div>
         </div>
         <div class="form-grid">
           <div class="field">
@@ -1157,15 +1206,24 @@ function openEditOrder(id) {
         onClick: async (dialog) => {
           const value = (name) => dialog.querySelector(`[name="${name}"]`).value.trim();
           const customer = value('customer');
-          let address = value('address');
+          const readAddress = () => composeAddress({
+            street: value('street'),
+            neighborhood: value('neighborhood'),
+            city: value('city'),
+            state: value('state')
+          }, value('number'));
+          let address = readAddress();
           if (!address && dialog.__cepFill) {
             await dialog.__cepFill();
-            address = value('address');
+            address = readAddress();
           }
           if (!customer || !address) {
             toast('Informe o nome e o endereço.', 'error');
             return false;
           }
+          // Sem edição no endereço, mantém o texto original para não descartar
+          // a localização já calculada por diferença de formatação.
+          if (address === initialAddress) address = order.address;
           await api(`/api/orders/${order.id}`, {
             method: 'PATCH',
             body: {
@@ -1188,7 +1246,7 @@ function openEditOrder(id) {
       }
     ],
     closeOnBackdrop: false,
-    onMount: (dialog) => wireCepField(dialog, { numberName: null })
+    onMount: (dialog) => wireCepField(dialog)
   });
 }
 

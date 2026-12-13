@@ -118,15 +118,34 @@ function normalizeCep(raw) {
   };
 }
 
-function composeCepAddress(info, number = '') {
+export function composeAddress(info, number = '') {
   if (!info) return '';
   const parts = [];
   const houseNumber = String(number || '').trim();
   if (info.street) parts.push(houseNumber ? `${info.street}, ${houseNumber}` : info.street);
   if (info.neighborhood) parts.push(info.neighborhood);
-  const city = [info.city, info.state].filter(Boolean).join(' - ');
+  const city = [info.city, String(info.state || '').trim().toUpperCase()].filter(Boolean).join(' - ');
   if (city) parts.push(city);
   return parts.join(', ');
+}
+
+// Separa o endereço salvo para editar em campos. O número só é assumido
+// quando a parte seguinte tem dígito; senão ela fica no bairro.
+export function splitAddress(value) {
+  const parts = String(value || '').split(',').map((p) => p.trim()).filter(Boolean);
+  let city = '';
+  let state = '';
+  const last = parts[parts.length - 1] || '';
+  const cityState = last.match(/^(.*?)\s+-\s+([A-Za-z]{2})$/);
+  if (cityState) {
+    city = cityState[1].trim();
+    state = cityState[2].toUpperCase();
+    parts.pop();
+  }
+  const street = parts.shift() || '';
+  let number = '';
+  if (parts.length && /\d/.test(parts[0])) number = parts.shift();
+  return { street, number, neighborhood: parts.join(', '), city, state };
 }
 
 async function lookupCep(value) {
@@ -190,8 +209,13 @@ export function wireCepField(dialog, { addressName = 'address', numberName = 'nu
   const input = dialog.querySelector('[name="cep"]');
   const address = dialog.querySelector(`[name="${addressName}"]`);
   const number = numberName ? dialog.querySelector(`[name="${numberName}"]`) : null;
+  const street = dialog.querySelector('[name="street"]');
+  const neighborhood = dialog.querySelector('[name="neighborhood"]');
+  const city = dialog.querySelector('[name="city"]');
+  const state = dialog.querySelector('[name="state"]');
+  const structured = Boolean(street && neighborhood && city && state);
   const status = dialog.querySelector('[data-cep-status]');
-  if (!input || !address || !status) return;
+  if (!input || (!address && !structured) || !status) return;
 
   const hint = 'Digite o CEP para preencher rua, bairro e cidade.';
   const setStatus = (message, tone = '') => {
@@ -205,6 +229,22 @@ export function wireCepField(dialog, { addressName = 'address', numberName = 'nu
   let lastComposed = '';
 
   input.value = formatCep(input.value);
+
+  const applyAddress = (info) => {
+    if (structured) {
+      street.value = info.street;
+      neighborhood.value = info.neighborhood;
+      city.value = info.city;
+      state.value = info.state;
+      for (const el of [street, neighborhood, city, state]) {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return;
+    }
+    lastComposed = composeAddress(info, number ? number.value : '');
+    address.value = lastComposed;
+    address.dispatchEvent(new Event('input', { bubbles: true }));
+  };
 
   const run = async () => {
     const digits = validCep(input.value);
@@ -222,9 +262,7 @@ export function wireCepField(dialog, { addressName = 'address', numberName = 'nu
           return;
         }
         input.value = formatCep(info.cep);
-        lastComposed = composeCepAddress(info, number ? number.value : '');
-        address.value = lastComposed;
-        address.dispatchEvent(new Event('input', { bubbles: true }));
+        applyAddress(info);
         if (number) {
           setStatus(`Endereço encontrado em ${info.city} - ${info.state}. Confira ou complete o número.`, 'ok');
         } else {
@@ -266,12 +304,12 @@ export function wireCepField(dialog, { addressName = 'address', numberName = 'nu
     if (dirty && validCep(input.value)) run();
   });
 
-  if (number) {
+  if (number && !structured) {
     number.addEventListener('input', () => {
       const info = validCep(input.value) ? cepCache.get(validCep(input.value)) : null;
       if (!info) return;
       if (address.value.trim() && address.value !== lastComposed) return;
-      lastComposed = composeCepAddress(info, number.value);
+      lastComposed = composeAddress(info, number.value);
       address.value = lastComposed;
       address.dispatchEvent(new Event('input', { bubbles: true }));
     });
