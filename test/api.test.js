@@ -425,6 +425,52 @@ test('integração rejeita chave inválida', async () => {
   assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM routes').get().n, 0);
 });
 
+test('admin gera chave de integração que substitui o segredo', async () => {
+  const env = makeEnv();
+  const adminId = await seedUser(env);
+  const token = await seedSession(env, adminId, 'sess-' + 'g'.repeat(30));
+  const auth = { authorization: 'Bearer ' + token };
+
+  let res = await call(env, new Request('http://test/api/integration', { headers: auth }));
+  assert.equal(res.status, 200);
+  assert.equal(res.body.configured, true);
+  assert.equal(res.body.source, 'secret');
+  assert.equal(res.body.key, null);
+
+  const rotated = await call(
+    env,
+    new Request('http://test/api/integration/key', { method: 'POST', headers: auth })
+  );
+  assert.equal(rotated.status, 200);
+  const key = rotated.body.key;
+  assert.match(key, /^rc_[0-9a-f]{48}$/);
+
+  res = await call(env, new Request('http://test/api/integration', { headers: auth }));
+  assert.equal(res.body.source, 'panel');
+  assert.equal(res.body.key, key);
+
+  assert.equal(
+    (await call(env, integrationPost({ externalId: 'PAINEL-1', customer: 'A', address: 'R' }, 'test-key'))).status,
+    401
+  );
+  const created = await call(
+    env,
+    integrationPost({ externalId: 'PAINEL-1', customer: 'A', address: 'R' }, key)
+  );
+  assert.equal(created.status, 201);
+});
+
+test('funcionário não acessa a integração', async () => {
+  const env = makeEnv();
+  const staffId = await seedUser(env, { id: 'us_maria', username: 'maria', role: 'staff' });
+  const token = await seedSession(env, staffId, 'sess-' + 'h'.repeat(30));
+  const res = await call(
+    env,
+    new Request('http://test/api/integration', { headers: { authorization: 'Bearer ' + token } })
+  );
+  assert.equal(res.status, 403);
+});
+
 test('excluir rota apaga as fotos das entregas', async () => {
   const env = makeEnv();
   seedRoute(env);

@@ -97,6 +97,15 @@ async function handleApi(request, env, url) {
   if (path === '/api/password' && method === 'POST') return changePassword(request, env, session);
   if (path === '/api/settings' && method === 'PUT') return updateSettings(request, env);
 
+  if (path === '/api/integration' && method === 'GET') {
+    requireAdmin(session);
+    return integrationInfo(env);
+  }
+  if (path === '/api/integration/key' && method === 'POST') {
+    requireAdmin(session);
+    return rotateIntegrationKey(env);
+  }
+
   if (path === '/api/users' && method === 'GET') {
     requireAdmin(session);
     return listUsers(env);
@@ -844,14 +853,33 @@ async function insertPreparedOrders(env, routeId, prepared, { invalidate = true 
 
 /* --------------------------- integração (loja) ----------------------- */
 
+// Chave gerada pelo painel tem prioridade sobre o segredo do Worker.
 async function integrationAuth(request, env) {
-  const expected = String(env.INTEGRATION_KEY || '');
+  const settings = await getSettings(env);
+  const expected = String(settings.integration_key || env.INTEGRATION_KEY || '');
   if (!expected) {
-    throw new HttpError(503, 'Integração não configurada: defina INTEGRATION_KEY.', 'integration_unconfigured');
+    throw new HttpError(503, 'Integração não configurada: gere uma chave no painel ou defina INTEGRATION_KEY.', 'integration_unconfigured');
   }
   if (!safeEqual(request.headers.get('x-api-key') || '', expected)) {
     throw new HttpError(401, 'Chave de integração inválida.', 'unauthorized');
   }
+}
+
+async function integrationInfo(env) {
+  const settings = await getSettings(env);
+  const key = settings.integration_key || null;
+  const secret = Boolean(env.INTEGRATION_KEY);
+  return json({
+    configured: Boolean(key || secret),
+    key,
+    source: key ? 'panel' : secret ? 'secret' : null
+  });
+}
+
+async function rotateIntegrationKey(env) {
+  const key = 'rc_' + newToken(24);
+  await setSetting(env, 'integration_key', key);
+  return json({ ok: true, key });
 }
 
 async function routeForToday(env) {

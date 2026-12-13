@@ -1584,10 +1584,18 @@ function openSettings() {
   const s = state.settings;
   if (!s) return;
   showDialog({
-    title: 'Configurações',
-    subtitle: 'Dados da loja, entregador e ponto de retirada.',
+    title: 'Preferências',
+    subtitle: 'Ajustes da loja e do acesso ao painel.',
     wide: true,
     body: `
+      <div class="tabs">
+        <button class="tab is-active" type="button" aria-pressed="true" data-tab="loja">Loja</button>
+        <button class="tab" type="button" aria-pressed="false" data-tab="senha">Senha</button>
+        ${state.user?.role === 'admin' ? '<button class="tab" type="button" aria-pressed="false" data-tab="funcionarios">Funcionários</button>' : ''}
+        ${state.user?.role === 'admin' ? '<button class="tab" type="button" aria-pressed="false" data-tab="integracao">Integração</button>' : ''}
+      </div>
+
+      <div class="tab-panel is-active" data-panel="loja">
       <div class="settings-section">
         <h3>Loja e entregador</h3>
         <div class="form-grid">
@@ -1632,28 +1640,48 @@ function openSettings() {
         </div>
         <p class="hint" style="margin-top:6px">A rota sempre começa neste ponto. Use “Buscar coordenadas” se alterar o endereço.</p>
       </div>
+      <button class="btn btn--primary" type="button" id="save-settings" style="margin-top:18px">${icon('check')} Salvar alterações</button>
+      </div>
 
+      <div class="tab-panel" data-panel="senha">
       <div class="settings-section">
         <h3>Senha do painel</h3>
         ${state.isDefaultPassword ? `<div class="alert alert--danger" style="margin-bottom:10px">${icon('shield')}<div><strong>Senha inicial em uso.</strong> Altere agora para proteger o painel.</div></div>` : ''}
         <div class="form-grid form-grid--3">
           <div class="field">
             <label>Senha atual</label>
-            <input class="input" type="password" name="currentPassword" autocomplete="current-password">
+            <div class="input-eye">
+              <input class="input" type="password" name="currentPassword" autocomplete="current-password">
+              <button class="input-eye__btn" type="button" data-toggle-password="currentPassword" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
+            </div>
           </div>
           <div class="field">
             <label>Nova senha</label>
-            <input class="input" type="password" name="newPassword" autocomplete="new-password" minlength="6">
+            <div class="input-eye">
+              <input class="input" type="password" name="newPassword" autocomplete="new-password" minlength="6" data-password-rules="password-rules-senha">
+              <button class="input-eye__btn" type="button" data-toggle-password="newPassword" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
+            </div>
           </div>
           <div class="field">
             <label>Confirmar nova senha</label>
-            <input class="input" type="password" name="confirmPassword" autocomplete="new-password" minlength="6">
+            <div class="input-eye">
+              <input class="input" type="password" name="confirmPassword" autocomplete="new-password" minlength="6">
+              <button class="input-eye__btn" type="button" data-toggle-password="confirmPassword" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
+            </div>
           </div>
         </div>
+        <ul class="pw-rules" id="password-rules-senha">
+          <li data-rule="length">Mínimo de 6 caracteres</li>
+          <li data-rule="lower">Uma letra minúscula</li>
+          <li data-rule="upper">Uma letra maiúscula</li>
+          <li data-rule="special">Um caractere especial</li>
+        </ul>
         <button class="btn btn--outline" type="button" id="change-password" style="margin-top:10px">${icon('key')} Alterar senha</button>
+      </div>
       </div>
 
       ${state.user?.role === 'admin' ? `
+      <div class="tab-panel" data-panel="funcionarios">
       <div class="settings-section">
         <h3>Funcionários</h3>
         <div id="user-list" class="muted" style="font-size:12.5px">Carregando…</div>
@@ -1664,31 +1692,163 @@ function openSettings() {
           </div>
           <div class="field">
             <label>Senha</label>
-            <input class="input" type="password" name="newUserPassword" autocomplete="new-password" minlength="6">
+            <div class="input-eye">
+              <input class="input" type="password" name="newUserPassword" autocomplete="new-password" minlength="6" data-password-rules="password-rules-funcionario">
+              <button class="input-eye__btn" type="button" data-toggle-password="newUserPassword" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
+            </div>
           </div>
         </div>
+        <ul class="pw-rules" id="password-rules-funcionario">
+          <li data-rule="length">Mínimo de 6 caracteres</li>
+          <li data-rule="lower">Uma letra minúscula</li>
+          <li data-rule="upper">Uma letra maiúscula</li>
+          <li data-rule="special">Um caractere especial</li>
+        </ul>
         <button class="btn btn--outline" type="button" id="add-user" style="margin-top:10px">${icon('users')} Adicionar funcionário</button>
+      </div>
+      </div>
+
+      <div class="tab-panel" data-panel="integracao">
+      <div class="settings-section">
+        <h3>Integração com o sistema da loja</h3>
+        <p class="hint" style="margin-bottom:12px">O sistema da loja cria pedidos automaticamente na rota do dia chamando este endereço com a chave abaixo.</p>
+        <div id="integration-info" class="muted" style="font-size:12.5px">Carregando…</div>
+      </div>
+      <div class="settings-section">
+        <h3>Endereço e exemplo</h3>
+        <div class="field">
+          <label>Endpoint</label>
+          <div class="input-eye">
+            <input class="input mono" id="integration-endpoint" readonly value="${esc(location.origin)}/api/integrations/orders">
+            <button class="input-eye__btn" type="button" id="copy-endpoint" aria-label="Copiar endereço">${icon('copy')}</button>
+          </div>
+        </div>
+        <pre class="code-block" id="integration-example">POST ${esc(location.origin)}/api/integrations/orders
+X-Api-Key: SUA_CHAVE
+Content-Type: application/json
+
+{
+  "externalId": "1234",
+  "customer": "Nome do cliente",
+  "phone": "83999990000",
+  "address": "Rua, número, bairro, cidade - PB",
+  "cep": "58000-000"
+}</pre>
+        <button class="btn btn--outline" type="button" id="copy-example" style="margin-top:10px">${icon('copy')} Copiar exemplo</button>
+      </div>
       </div>` : ''}`,
-    actions: [
-      { label: 'Cancelar', variant: 'outline' },
-      {
-        label: 'Salvar alterações',
-        variant: 'primary',
-        icon: 'check',
-        onClick: async (dialog) => {
-          const value = (name) => dialog.querySelector(`[name="${name}"]`).value.trim();
-          const latText = value('pickupLat').replace(',', '.');
-          const lngText = value('pickupLng').replace(',', '.');
-          if (!latText || !lngText) {
-            toast('Informe as coordenadas do ponto de retirada.', 'error');
-            return false;
+    actions: [{ label: 'Fechar', variant: 'outline' }],
+    onMount: (dialog) => {
+      const setTab = (name) => {
+        dialog.querySelectorAll('.tab').forEach((t) => {
+          const active = t.dataset.tab === name;
+          t.classList.toggle('is-active', active);
+          t.setAttribute('aria-pressed', String(active));
+        });
+        dialog.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('is-active', p.dataset.panel === name));
+      };
+      dialog.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => setTab(tab.dataset.tab)));
+
+      dialog.querySelectorAll('[data-toggle-password]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const input = dialog.querySelector(`[name="${btn.dataset.togglePassword}"]`);
+          const show = input.type === 'password';
+          input.type = show ? 'text' : 'password';
+          btn.innerHTML = icon(show ? 'eyeOff' : 'eye');
+          btn.setAttribute('aria-label', show ? 'Ocultar senha' : 'Mostrar senha');
+          btn.setAttribute('aria-pressed', String(show));
+        });
+      });
+
+      const passwordRules = {
+        length: (value) => value.length >= 6,
+        lower: (value) => /[a-z]/.test(value),
+        upper: (value) => /[A-Z]/.test(value),
+        special: (value) => /[^A-Za-z0-9]/.test(value)
+      };
+      dialog.querySelectorAll('[data-password-rules]').forEach((input) => {
+        const list = dialog.querySelector(`#${input.dataset.passwordRules}`);
+        const update = () => {
+          for (const [rule, test] of Object.entries(passwordRules)) {
+            list.querySelector(`[data-rule="${rule}"]`).classList.toggle('is-ok', test(input.value));
           }
-          const lat = Number(latText);
-          const lng = Number(lngText);
-          if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-            toast('Informe coordenadas válidas para o ponto de retirada.', 'error');
-            return false;
+        };
+        input.addEventListener('input', update);
+        update();
+      });
+
+      dialog.querySelector('#copy-endpoint')?.addEventListener('click', () => {
+        copy(location.origin + '/api/integrations/orders', 'Endereço copiado.');
+      });
+      dialog.querySelector('#copy-example')?.addEventListener('click', () => {
+        copy(dialog.querySelector('#integration-example').textContent, 'Exemplo copiado.');
+      });
+
+      const integrationBox = dialog.querySelector('#integration-info');
+      if (integrationBox) {
+        const loadIntegration = async () => {
+          try {
+            const info = await api('/api/integration');
+            integrationBox.classList.remove('muted');
+            integrationBox.innerHTML = `
+              ${info.key
+                ? `<div class="field">
+                     <label>Chave de integração</label>
+                     <div class="input-eye">
+                       <input class="input mono" id="integration-key" readonly value="${esc(info.key)}">
+                       <button class="input-eye__btn" type="button" id="copy-integration-key" aria-label="Copiar chave">${icon('copy')}</button>
+                     </div>
+                     <p class="hint">Quem tiver esta chave pode criar pedidos. Mantenha-a só no sistema da loja.</p>
+                   </div>`
+                : info.source === 'secret'
+                  ? `<div class="alert">${icon('shield')}<div><strong>Chave definida pelo segredo do Worker.</strong> Ela não é exibida aqui. Gere uma chave para gerenciá-la pelo painel.</div></div>`
+                  : `<div class="alert">${icon('alert')}<div><strong>Nenhuma chave configurada.</strong> Gere uma chave para liberar a integração.</div></div>`}
+              <button class="btn ${info.configured ? 'btn--outline' : 'btn--primary'}" type="button" id="rotate-integration-key" style="margin-top:12px">${icon('key')} ${info.configured ? 'Gerar nova chave' : 'Gerar chave'}</button>`;
+            integrationBox.querySelector('#copy-integration-key')?.addEventListener('click', () => {
+              copy(info.key, 'Chave copiada.');
+            });
+            integrationBox.querySelector('#rotate-integration-key')?.addEventListener('click', async (event) => {
+              const btn = event.currentTarget;
+              if (info.configured && !(await confirmDialog({
+                title: 'Gerar nova chave',
+                message: 'A chave atual deixa de funcionar. Atualize o sistema da loja com a nova chave.',
+                confirmLabel: 'Gerar chave',
+                tone: 'danger'
+              }))) return;
+              btn.disabled = true;
+              try {
+                await api('/api/integration/key', { method: 'POST' });
+                toast('Chave gerada. Atualize o sistema da loja.', 'success');
+                await loadIntegration();
+              } catch (err) {
+                btn.disabled = false;
+                toast(err?.message || 'Não foi possível gerar a chave.', 'error');
+              }
+            });
+          } catch (err) {
+            integrationBox.textContent = err?.message || 'Não foi possível carregar a integração.';
           }
+        };
+        loadIntegration();
+      }
+
+      dialog.querySelector('#save-settings')?.addEventListener('click', async (event) => {
+        const btn = event.currentTarget;
+        const value = (name) => dialog.querySelector(`[name="${name}"]`).value.trim();
+        const latText = value('pickupLat').replace(',', '.');
+        const lngText = value('pickupLng').replace(',', '.');
+        if (!latText || !lngText) {
+          toast('Informe as coordenadas do ponto de retirada.', 'error');
+          return;
+        }
+        const lat = Number(latText);
+        const lng = Number(lngText);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+          toast('Informe coordenadas válidas para o ponto de retirada.', 'error');
+          return;
+        }
+        btn.disabled = true;
+        try {
           const data = await api('/api/settings', {
             method: 'PUT',
             body: {
@@ -1703,7 +1863,8 @@ function openSettings() {
           });
           state.settings = data.settings;
           updateSidebar();
-          toast('Configurações salvas.', 'success');
+          toast('Preferências salvas.', 'success');
+          dialog.close();
           if (state.currentView === 'detail') {
             state.mapFitKey = null;
             await refreshRoute(true);
@@ -1711,10 +1872,13 @@ function openSettings() {
           } else {
             renderRoutes();
           }
+        } catch (err) {
+          toast(err?.message || 'Não foi possível salvar as preferências.', 'error');
+        } finally {
+          btn.disabled = false;
         }
-      }
-    ],
-    onMount: (dialog) => {
+      });
+
       dialog.querySelector('#pickup-search')?.addEventListener('click', async (event) => {
         const btn = event.currentTarget;
         const address = dialog.querySelector('[name="pickupAddress"]').value.trim();

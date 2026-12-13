@@ -178,7 +178,9 @@ Toda rota inclui automaticamente duas paradas fixas, além do ponto de retirada:
 
 Quando o pedido é gerado no sistema da loja, uma chamada HTTP cria o pedido na rota do dia (e cria a rota se ainda não existir).
 
-1. Defina a chave secreta:
+1. No painel, entre como administrador e abra **Preferências → Integração**. Gere a chave, copie o endpoint e o exemplo de chamada.
+
+   A chave gerada pelo painel fica salva no banco e tem prioridade. Se preferir definir pelo terminal, use o segredo `INTEGRATION_KEY` (o painel mostra que a chave existe, mas não a exibe):
 
    ```bash
    npx wrangler secret put INTEGRATION_KEY
@@ -204,6 +206,7 @@ Quando o pedido é gerado no sistema da loja, uma chamada HTTP cria o pedido na 
 
 - `externalId` é obrigatório e é a chave de idempotência: repetir a chamada com o mesmo valor devolve o pedido existente (`duplicates: 1`) em vez de duplicar.
 - Aceita um objeto ou `{ "orders": [ ... ] }` (até 60).
+- Gerar uma nova chave invalida a anterior; atualize o sistema da loja logo em seguida.
 - O pedido entra como pendente e sem coordenadas; o painel geocodifica ao abrir, como já faz com pedidos manuais.
 - Não bloqueia uma entrega em andamento: o pedido novo é inserido e a sequência atual é preservada.
 - Resposta: `{ "ok": true, "routeId": "...", "created": 1, "duplicates": 0 }`.
