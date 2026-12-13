@@ -13,7 +13,7 @@ import {
 } from './common.js';
 import {
   hasCoords, validCep, buildGeocodeQuery, geocodeQuery, geocodeOrder, wireCepField,
-  composeAddress, splitAddress
+  composeAddress, splitAddress, splitCity
 } from './geo.js';
 
 const state = {
@@ -981,15 +981,15 @@ function openAddOrders() {
             <input class="input" id="add-cep" name="cep" inputmode="numeric" autocomplete="postal-code" placeholder="58013-270" maxlength="9" value="${esc(formatCep(draft.cep || ''))}">
           </div>
           <div class="field">
-            <label for="add-number">Número</label>
-            <input class="input" id="add-number" name="number" placeholder="Ex.: 848" maxlength="20" value="${esc(draft.number || '')}">
+            <label for="add-street">Rua <span>*</span></label>
+            <input class="input" id="add-street" name="street" placeholder="Ex.: Rua das Flores" maxlength="100" value="${esc(draft.street || '')}">
           </div>
         </div>
         <p class="hint field-status" data-cep-status>Digite o CEP para preencher rua, bairro e cidade.</p>
         <div class="form-grid">
           <div class="field">
-            <label for="add-street">Rua <span>*</span></label>
-            <input class="input" id="add-street" name="street" placeholder="Ex.: Rua das Flores" maxlength="100" value="${esc(draft.street || '')}">
+            <label for="add-number">Número</label>
+            <input class="input" id="add-number" name="number" placeholder="Ex.: 848" maxlength="20" value="${esc(draft.number || '')}">
           </div>
           <div class="field">
             <label for="add-neighborhood">Bairro</label>
@@ -1155,15 +1155,15 @@ function openEditOrder(id) {
             <input class="input" name="cep" value="${esc(formatCep(order.cep))}" inputmode="numeric" autocomplete="postal-code" maxlength="9" placeholder="58013-270">
           </div>
           <div class="field">
-            <label>Número</label>
-            <input class="input" name="number" value="${esc(addr.number)}" maxlength="20">
+            <label>Rua <span>*</span></label>
+            <input class="input" name="street" value="${esc(addr.street)}" maxlength="100">
           </div>
         </div>
         <p class="hint field-status" data-cep-status>Digite o CEP para atualizar o endereço automaticamente.</p>
         <div class="form-grid">
           <div class="field">
-            <label>Rua <span>*</span></label>
-            <input class="input" name="street" value="${esc(addr.street)}" maxlength="100">
+            <label>Número</label>
+            <input class="input" name="number" value="${esc(addr.number)}" maxlength="20">
           </div>
           <div class="field">
             <label>Bairro</label>
@@ -1641,6 +1641,8 @@ function openShareCustomers() {
 function openSettings() {
   const s = state.settings;
   if (!s) return;
+  const pickup = splitAddress(s.pickupAddress);
+  const storeCity = splitCity(s.city);
   showDialog({
     title: 'Preferências',
     subtitle: 'Ajustes da loja e do acesso ao painel.',
@@ -1669,18 +1671,41 @@ function openSettings() {
             <label>WhatsApp do entregador</label>
             <input class="input" name="driverPhone" value="${esc(s.driverPhone)}" maxlength="40" inputmode="tel" placeholder="(83) 91234-5678">
           </div>
-          <div class="field">
-            <label>Cidade das entregas</label>
-            <input class="input" name="city" value="${esc(s.city)}" maxlength="80">
-          </div>
         </div>
       </div>
 
       <div class="settings-section">
         <h3>Ponto de retirada</h3>
-        <div class="field">
-          <label>Endereço</label>
-          <input class="input" name="pickupAddress" value="${esc(s.pickupAddress)}" maxlength="240">
+        <div class="form-grid">
+          <div class="field">
+            <label>CEP</label>
+            <input class="input" name="cep" inputmode="numeric" autocomplete="postal-code" placeholder="58013-270" maxlength="9" value="${esc(formatCep(s.pickupCep || ''))}">
+          </div>
+          <div class="field">
+            <label>Rua <span>*</span></label>
+            <input class="input" name="street" value="${esc(pickup.street)}" maxlength="100">
+          </div>
+        </div>
+        <p class="hint field-status" data-cep-status>Digite o CEP para preencher rua, bairro, cidade e estado.</p>
+        <div class="form-grid">
+          <div class="field">
+            <label>Número</label>
+            <input class="input" name="number" value="${esc(pickup.number)}" maxlength="20">
+          </div>
+          <div class="field">
+            <label>Bairro</label>
+            <input class="input" name="neighborhood" value="${esc(pickup.neighborhood)}" maxlength="50">
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>Cidade</label>
+            <input class="input" name="city" value="${esc(storeCity.city)}" maxlength="80">
+          </div>
+          <div class="field">
+            <label>Estado</label>
+            <input class="input" name="state" value="${esc(storeCity.state)}" maxlength="2" placeholder="UF">
+          </div>
         </div>
         <div class="form-grid form-grid--3" style="margin-top:12px">
           <div class="field">
@@ -1818,6 +1843,8 @@ Content-Type: application/json
         });
       });
 
+      wireCepField(dialog);
+
       const passwordRules = {
         length: (value) => value.length >= 6,
         lower: (value) => /[a-z]/.test(value),
@@ -1893,6 +1920,11 @@ Content-Type: application/json
       dialog.querySelector('#save-settings')?.addEventListener('click', async (event) => {
         const btn = event.currentTarget;
         const value = (name) => dialog.querySelector(`[name="${name}"]`).value.trim();
+        const pickupAddress = composeAddress(
+          { street: value('street'), neighborhood: value('neighborhood') },
+          value('number')
+        );
+        const city = [value('city'), value('state').toUpperCase()].filter(Boolean).join(' - ');
         const latText = value('pickupLat').replace(',', '.');
         const lngText = value('pickupLng').replace(',', '.');
         if (!latText || !lngText) {
@@ -1913,8 +1945,9 @@ Content-Type: application/json
               storeName: value('storeName'),
               driverName: value('driverName'),
               driverPhone: value('driverPhone'),
-              city: value('city'),
-              pickupAddress: value('pickupAddress'),
+              city,
+              pickupAddress,
+              pickupCep: value('cep'),
               pickupLat: lat,
               pickupLng: lng
             }
@@ -1939,10 +1972,14 @@ Content-Type: application/json
 
       dialog.querySelector('#pickup-search')?.addEventListener('click', async (event) => {
         const btn = event.currentTarget;
-        const address = dialog.querySelector('[name="pickupAddress"]').value.trim();
-        const city = dialog.querySelector('[name="city"]').value.trim();
+        const value = (name) => dialog.querySelector(`[name="${name}"]`).value.trim();
+        const address = composeAddress(
+          { street: value('street'), neighborhood: value('neighborhood') },
+          value('number')
+        );
+        const city = [value('city'), value('state').toUpperCase()].filter(Boolean).join(' - ');
         if (!address) {
-          toast('Informe o endereço de retirada.', 'error');
+          toast('Informe a rua do ponto de retirada.', 'error');
           return;
         }
         const original = btn.innerHTML;

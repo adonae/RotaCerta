@@ -322,6 +322,7 @@ function publicSettings(s) {
     driverName: s.driver_name || 'Entregador',
     driverPhone: s.driver_phone || '',
     pickupAddress: s.pickup_address || '',
+    pickupCep: s.pickup_cep || '',
     pickupLat: coord(s.pickup_lat, -90, 90),
     pickupLng: coord(s.pickup_lng, -180, 180),
     city: s.city || 'João Pessoa, PB'
@@ -337,6 +338,7 @@ async function updateSettings(request, env) {
   const driverPhone = 'driverPhone' in body ? cleanPhone(body.driverPhone) : current.driverPhone;
   const pickupAddress =
     'pickupAddress' in body ? text(body.pickupAddress, 240) : current.pickupAddress;
+  const pickupCep = 'pickupCep' in body ? cleanCep(body.pickupCep) : current.pickupCep;
   const city = 'city' in body ? text(body.city, 80) : current.city;
 
   let pickupLat = current.pickupLat;
@@ -356,6 +358,7 @@ async function updateSettings(request, env) {
   await setSetting(env, 'driver_name', driverName || 'Entregador');
   await setSetting(env, 'driver_phone', driverPhone);
   await setSetting(env, 'pickup_address', pickupAddress);
+  await setSetting(env, 'pickup_cep', pickupCep);
   await setSetting(env, 'pickup_lat', pickupLat ?? '');
   await setSetting(env, 'pickup_lng', pickupLng ?? '');
   await setSetting(env, 'city', city || 'João Pessoa, PB');

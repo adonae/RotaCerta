@@ -306,6 +306,33 @@ test('admin cria funcionário que acessa o painel, mas não gerencia usuários',
   assert.equal(res.status, 200);
 });
 
+test('preferências guardam CEP e endereço do ponto de retirada', async () => {
+  const env = makeEnv();
+  const adminId = await seedUser(env);
+  const token = await seedSession(env, adminId, 'sess-' + 'a'.repeat(30));
+  const auth = { 'content-type': 'application/json', authorization: 'Bearer ' + token };
+
+  const res = await call(
+    env,
+    new Request('http://test/api/settings', {
+      method: 'PUT',
+      headers: auth,
+      body: JSON.stringify({
+        storeName: 'Loja',
+        city: 'João Pessoa - PB',
+        pickupAddress: 'Rua das Flores, 120, Centro',
+        pickupCep: '58013-270',
+        pickupLat: -7.1,
+        pickupLng: -34.8
+      })
+    })
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.body.settings.pickupCep, '58013270');
+  assert.equal(res.body.settings.pickupAddress, 'Rua das Flores, 120, Centro');
+  assert.equal(res.body.settings.city, 'João Pessoa - PB');
+});
+
 test('admin não exclui a si mesmo e exclusão encerra a sessão', async () => {
   const env = makeEnv();
   const adminId = await seedUser(env);

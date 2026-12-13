@@ -148,6 +148,16 @@ export function splitAddress(value) {
   return { street, number, neighborhood: parts.join(', '), city, state };
 }
 
+// Cidade e UF ficam juntas nas configurações ("Cidade - UF" ou "Cidade, UF").
+export function splitCity(value) {
+  const parts = String(value || '').split(/\s+-\s+|,\s*/).map((p) => p.trim()).filter(Boolean);
+  const last = parts[parts.length - 1] || '';
+  if (parts.length > 1 && /^[A-Za-z]{2}$/.test(last)) {
+    return { city: parts.slice(0, -1).join(', '), state: last.toUpperCase() };
+  }
+  return { city: parts.join(', '), state: '' };
+}
+
 async function lookupCep(value) {
   const digits = validCep(value);
   if (!digits) return null;
