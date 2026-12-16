@@ -2059,8 +2059,13 @@ function openAccount() {
     subtitle: 'Acesso e segurança do painel.',
     body: `
       <div class="settings-section">
-        <h3>${esc(u.username)}</h3>
-        <p class="hint">${u.role === 'admin' ? 'Administrador' : 'Funcionário'}</p>
+        <div style="display:flex;align-items:center;gap:12px">
+          <span class="avatar">${esc(initials(u.username))}</span>
+          <div>
+            <h3 style="margin:0">${esc(u.username)}</h3>
+            <p class="hint" style="margin:0">${u.role === 'admin' ? 'Administrador' : 'Funcionário'}</p>
+          </div>
+        </div>
       </div>
       <div class="settings-section">
         <h3>Alterar senha</h3>
