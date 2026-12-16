@@ -708,3 +708,83 @@ test('trocar o endereço de retirada exige coordenadas novas', async () => {
   assert.equal(res.status, 200);
   assert.equal(res.body.settings.pickupLat, -7.2);
 });
+
+test('motoboys são salvos com dias normalizados', async () => {
+  const env = makeEnv();
+  const adminId = await seedUser(env);
+  const token = await seedSession(env, adminId, 'sess-' + 'g'.repeat(30));
+
+  const res = await call(
+    env,
+    new Request('http://test/api/settings', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify({
+        drivers: [
+          { name: 'Allandson', phone: '(83) 99999-1111', days: [2, 1, 2] },
+          { name: '  ', days: [3] },
+          { name: 'Rafael', phone: '83999992222', days: [3, 4, 5, 9] }
+        ]
+      })
+    })
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.settings.drivers, [
+    { name: 'Allandson', phone: '(83) 99999-1111', days: [1, 2] },
+    { name: 'Rafael', phone: '83999992222', days: [3, 4, 5] }
+  ]);
+});
+
+test('rota recebe o motoboy do dia ou o escolhido', async () => {
+  const env = makeEnv();
+  const adminId = await seedUser(env);
+  const token = await seedSession(env, adminId, 'sess-' + 'h'.repeat(30));
+  const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + token };
+
+  await call(
+    env,
+    new Request('http://test/api/settings', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        drivers: [
+          { name: 'Allandson', phone: '83999991111', days: [1, 2] },
+          { name: 'Rafael', phone: '83999992222', days: [3, 4, 5] }
+        ]
+      })
+    })
+  );
+
+  const create = (body) =>
+    call(env, new Request('http://test/api/routes', { method: 'POST', headers, body: JSON.stringify(body) }));
+
+  // 2026-12-14 é segunda; 16 é quarta; 13 é domingo.
+  let res = await create({ name: 'Seg', date: '2026-12-14' });
+  assert.equal(res.body.route.driverName, 'Allandson');
+  res = await create({ name: 'Qua', date: '2026-12-16' });
+  assert.equal(res.body.route.driverName, 'Rafael');
+  res = await create({ name: 'Dom', date: '2026-12-13' });
+  assert.equal(res.body.route.driverName, null);
+  res = await create({
+    name: 'Manual',
+    date: '2026-12-14',
+    driverName: 'Rafael',
+    driverPhone: '83999992222'
+  });
+  assert.equal(res.body.route.driverName, 'Rafael');
+});
+
+test('cliente vê o motoboy da rota', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+  env._db
+    .prepare("UPDATE routes SET driver_name = 'Allandson', driver_phone = '83999991111' WHERE id = 'rt_test1'")
+    .run();
+  seedOrder(env, 'or_hhhh000001', 'P-001');
+  await call(env, post(rider('or_hhhh000001', 'en-route')));
+
+  const res = await call(env, new Request('http://test/api/acompanhar/tok_or_hhhh000001'));
+  assert.equal(res.status, 200);
+  assert.equal(res.body.driver.name, 'Allandson');
+  assert.equal(res.body.driver.phone, '83999991111');
+});

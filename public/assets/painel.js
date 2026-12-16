@@ -369,6 +369,7 @@ function renderRouteDetail() {
           <span id="detail-status">${routeStatusChip(route.status)}</span>
           <span class="muted">·</span>
           <span id="detail-count">${total} parada${total === 1 ? '' : 's'}</span>
+          ${route.driverName ? `<span class="muted">·</span><span>${esc(route.driverName)}</span>` : ''}
         </div>
       </div>
       <div class="detail-head__actions">
@@ -877,7 +878,11 @@ async function logout() {
 
 function openNewRouteDialog() {
   const settings = state.settings;
+  const drivers = Array.isArray(settings?.drivers) ? settings.drivers : [];
   const defaultName = `Rota de ${cap(formatLongDate(new Date()))}`;
+  const driverOptions = ['<option value="">Sem motoboy</option>']
+    .concat(drivers.map((driver, i) => `<option value="${i}">${esc(driver.name)}</option>`))
+    .join('');
   showDialog({
     title: 'Nova rota',
     subtitle: 'Crie a rota de entregas do dia.',
@@ -891,6 +896,10 @@ function openNewRouteDialog() {
           <label for="route-date">Data</label>
           <input class="input" id="route-date" name="date" type="date" value="${todayISO()}">
           <p class="hint" id="route-date-hint" hidden></p>
+        </div>
+        <div class="field">
+          <label for="route-driver">Motoboy</label>
+          <select class="input" id="route-driver" name="driver">${driverOptions}</select>
         </div>
         <div class="alert alert--info">
           ${icon('store')}
@@ -910,7 +919,17 @@ function openNewRouteDialog() {
             toast('Informe um nome para a rota.', 'error');
             return false;
           }
-          const data = await api('/api/routes', { method: 'POST', body: { name, date } });
+          const index = dialog.querySelector('[name="driver"]').value;
+          const driver = index === '' ? null : drivers[Number(index)];
+          const data = await api('/api/routes', {
+            method: 'POST',
+            body: {
+              name,
+              date,
+              driverName: driver ? driver.name : '',
+              driverPhone: driver ? driver.phone : ''
+            }
+          });
           toast('Rota criada.', 'success');
           setTimeout(() => { location.hash = `#/rota/${data.route.id}`; }, 60);
         }
@@ -918,6 +937,7 @@ function openNewRouteDialog() {
     ],
     onMount: (dialog) => {
       const dateEl = dialog.querySelector('[name="date"]');
+      const driverEl = dialog.querySelector('[name="driver"]');
       const hint = dialog.querySelector('#route-date-hint');
       const update = () => {
         const exists = state.routes.some((r) => r.date === dateEl.value);
@@ -925,6 +945,8 @@ function openNewRouteDialog() {
         hint.textContent = exists
           ? 'Já existe uma rota nesta data. Se criar outra, a integração coloca pedidos novos na mais recente.'
           : '';
+        const scheduled = drivers.findIndex((d) => (d.days || []).includes(weekdayOf(dateEl.value)));
+        driverEl.value = scheduled >= 0 ? String(scheduled) : '';
       };
       dateEl.addEventListener('change', update);
       update();
@@ -1569,7 +1591,7 @@ function customerLinkFor(token) {
   return `${location.origin}/acompanhar?t=${encodeURIComponent(token)}`;
 }
 function routeWhatsApp(link) {
-  const phone = state.settings?.driverPhone || '';
+  const phone = state.route?.driverPhone || state.settings?.driverPhone || '';
   return waLink(phone, `Olá! Aqui está o link da rota de entregas de hoje: ${link}`);
 }
 function customerMessage(order, link) {
@@ -1694,25 +1716,18 @@ function openSettings() {
     body: `
       <div class="tabs">
         <button class="tab is-active" type="button" aria-pressed="true" data-tab="loja">Loja</button>
+        <button class="tab" type="button" aria-pressed="false" data-tab="motoboys">Motoboys</button>
         ${state.user?.role === 'admin' ? '<button class="tab" type="button" aria-pressed="false" data-tab="funcionarios">Funcionários</button>' : ''}
         ${state.user?.role === 'admin' ? '<button class="tab" type="button" aria-pressed="false" data-tab="integracao">Integração</button>' : ''}
       </div>
 
       <div class="tab-panel is-active" data-panel="loja">
       <div class="settings-section">
-        <h3>Loja e entregador</h3>
+        <h3>Loja</h3>
         <div class="form-grid">
           <div class="field">
             <label>Nome da loja</label>
             <input class="input" name="storeName" value="${esc(s.storeName)}" maxlength="80">
-          </div>
-          <div class="field">
-            <label>Nome do entregador</label>
-            <input class="input" name="driverName" value="${esc(s.driverName)}" maxlength="80">
-          </div>
-          <div class="field">
-            <label>WhatsApp do entregador</label>
-            <input class="input" name="driverPhone" value="${esc(s.driverPhone)}" maxlength="40" inputmode="tel" placeholder="(83) 91234-5678">
           </div>
         </div>
       </div>
@@ -1767,6 +1782,18 @@ function openSettings() {
         <p class="hint" style="margin-top:6px">A rota sempre começa neste ponto. Use “Buscar coordenadas” se alterar o endereço.</p>
       </div>
       <button class="btn btn--primary" type="button" id="save-settings" style="margin-top:18px">${icon('check')} Salvar alterações</button>
+      </div>
+
+      <div class="tab-panel" data-panel="motoboys">
+      <div class="settings-section">
+        <h3>Motoboys</h3>
+        <p class="hint" style="margin-bottom:12px">Quem faz as entregas e em quais dias. A rota criada pela integração já vem com o motoboy do dia.</p>
+        <div id="driver-list"></div>
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button class="btn btn--outline" type="button" id="add-driver">${icon('plus')} Adicionar motoboy</button>
+          <button class="btn btn--primary" type="button" id="save-drivers">${icon('check')} Salvar motoboys</button>
+        </div>
+      </div>
       </div>
 
       ${state.user?.role === 'admin' ? `
@@ -1841,6 +1868,45 @@ Content-Type: application/json
       wirePasswordInputs(dialog);
 
       wireCepField(dialog);
+
+      const driverList = dialog.querySelector('#driver-list');
+      if (driverList) {
+        const renderDrivers = (list) => {
+          driverList.innerHTML = list.length
+            ? list.map(driverRowHtml).join('')
+            : '<p class="hint">Nenhum motoboy cadastrado.</p>';
+        };
+        renderDrivers(s.drivers || []);
+        dialog.querySelector('#add-driver').addEventListener('click', () => {
+          // O innerHTML perde o que ainda não foi salvo; relê antes de redesenhar.
+          renderDrivers([...readDriverRows(dialog), { name: '', phone: '', days: [] }]);
+        });
+        driverList.addEventListener('click', (event) => {
+          const btn = event.target.closest('[data-remove-driver]');
+          if (!btn) return;
+          const rows = readDriverRows(dialog);
+          rows.splice([...driverList.querySelectorAll('[data-driver-row]')].indexOf(btn.closest('[data-driver-row]')), 1);
+          renderDrivers(rows);
+        });
+        dialog.querySelector('#save-drivers').addEventListener('click', async (event) => {
+          const btn = event.currentTarget;
+          btn.disabled = true;
+          try {
+            const data = await api('/api/settings', {
+              method: 'PUT',
+              body: { drivers: readDriverRows(dialog).filter((d) => d.name) }
+            });
+            state.settings = data.settings;
+            updateSidebar();
+            renderDrivers(state.settings.drivers || []);
+            toast('Motoboys salvos.', 'success');
+          } catch (err) {
+            toast(err?.message || 'Não foi possível salvar os motoboys.', 'error');
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      }
 
       dialog.querySelector('#copy-endpoint')?.addEventListener('click', () => {
         copy(location.origin + '/api/integrations/orders', 'Endereço copiado.');
@@ -1923,8 +1989,6 @@ Content-Type: application/json
             method: 'PUT',
             body: {
               storeName: value('storeName'),
-              driverName: value('driverName'),
-              driverPhone: value('driverPhone'),
               city,
               pickupAddress,
               pickupCep: value('cep'),
@@ -2180,6 +2244,42 @@ function wirePasswordInputs(dialog) {
 }
 
 /* ------------------------------- helpers ---------------------------- */
+
+const DAY_LABELS = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+
+function weekdayOf(date) {
+  const day = new Date(`${date}T00:00:00Z`).getUTCDay();
+  return day === 0 ? 7 : day;
+}
+
+function driverRowHtml(driver) {
+  const days = Array.isArray(driver.days) ? driver.days : [];
+  return `
+    <div class="driver-row" data-driver-row>
+      <div class="form-grid">
+        <div class="field">
+          <label>Nome</label>
+          <input class="input" name="driverName" value="${esc(driver.name || '')}" maxlength="60">
+        </div>
+        <div class="field">
+          <label>WhatsApp</label>
+          <input class="input" name="driverPhone" value="${esc(driver.phone || '')}" maxlength="40" inputmode="tel" placeholder="(83) 91234-5678">
+        </div>
+      </div>
+      <div class="driver-days">
+        ${DAY_LABELS.map((label, i) => `<label class="day-toggle"><input type="checkbox" value="${i + 1}" ${days.includes(i + 1) ? 'checked' : ''}>${label}</label>`).join('')}
+        <button class="btn btn--icon is-danger" type="button" data-remove-driver style="margin-left:auto" title="Remover motoboy" aria-label="Remover motoboy">${icon('trash')}</button>
+      </div>
+    </div>`;
+}
+
+function readDriverRows(dialog) {
+  return [...dialog.querySelectorAll('[data-driver-row]')].map((row) => ({
+    name: row.querySelector('[name="driverName"]').value.trim(),
+    phone: row.querySelector('[name="driverPhone"]').value.trim(),
+    days: [...row.querySelectorAll('.day-toggle input:checked')].map((el) => Number(el.value))
+  }));
+}
 
 function cap(text) {
   const s = String(text || '');

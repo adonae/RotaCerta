@@ -993,6 +993,26 @@ dialog.dialog::backdrop {
 .settings-section h3 { font-size: 13px; font-weight: 800; margin-bottom: 10px; }
 .settings-section .form-grid + .form-grid { margin-top: 12px; }
 
+/* motoboys */
+.driver-row { padding: 14px 0; border-top: 1px solid var(--line-2); }
+.driver-row:first-child { padding-top: 0; border-top: 0; }
+.driver-days { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.day-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.day-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.day-toggle:has(input:checked) { background: var(--brand-soft); border-color: var(--brand); color: var(--brand-dark); }
+.day-toggle:has(input:focus-visible) { outline: 2px solid var(--brand); outline-offset: 2px; }
+
 /* ------------------------------ motoboy ----------------------------- */
 
 .rider-body { background: var(--bg-2); }

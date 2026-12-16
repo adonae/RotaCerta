@@ -4,7 +4,7 @@ Sistema de entregas para loja e motoboy, com rota otimizada, link individual par
 
 ## Como funciona
 
-1. A loja entra no painel com usuário e senha e cria a rota do dia. O administrador cadastra os funcionários em **Configurações → Funcionários**.
+1. A loja entra no painel com usuário e senha e cria a rota do dia, já com o motoboy do dia escolhido. Cadastre os motoboys (nome, WhatsApp e dias da semana) em **Preferências → Motoboys** e os funcionários do painel em **Preferências → Funcionários**.
 2. Cadastra os pedidos (nome, telefone, CEP, endereço e referência).
 3. Toda rota já nasce com as duas filiais (Loja Bancários e Loja Manaíra) como paradas fixas.
 4. O sistema busca os endereços no mapa e calcula a melhor ordem de entrega partindo do ponto de retirada, incluindo as filiais junto com as entregas.

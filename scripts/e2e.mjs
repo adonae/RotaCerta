@@ -252,11 +252,30 @@ try {
   }
   await page.click('dialog[open] [data-close]');
   await page.waitForTimeout(200);
+  // Estado previsível entre execuções: começa sem motoboys cadastrados.
+  await api('/api/settings', { method: 'PUT', body: { drivers: [] } });
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('.page-head .page-title');
   await page.click('.side-foot [data-action="settings"]');
   await page.waitForSelector('dialog[open]');
   const tabs = await page.locator('dialog[open] .tab').allTextContents();
   log('   preferências: ' + tabs.join(' | '));
+  if (!tabs.includes('Motoboys')) throw new Error('Aba Motoboys ausente');
   if (tabs.some((t) => /Senha/.test(t))) throw new Error('Senha ainda está nas preferências');
+
+  await page.click('dialog[open] .tab:has-text("Motoboys")');
+  await page.click('#add-driver');
+  await page.fill('#driver-list [name="driverName"]', 'Allandson');
+  await page.fill('#driver-list [name="driverPhone"]', '83999990000');
+  for (const day of await page.locator('#driver-list [data-driver-row]:first-child .day-toggle input').all()) await day.check();
+  await page.click('#add-driver');
+  await page.fill('#driver-list [data-driver-row]:nth-child(2) [name="driverName"]', 'Rafael');
+  await page.fill('#driver-list [data-driver-row]:nth-child(2) [name="driverPhone"]', '83999991111');
+  await page.click('#save-drivers');
+  await page.waitForTimeout(400);
+  log('   motoboys: ' + (await page.locator('#driver-list [name="driverName"]').evaluateAll((els) => els.map((el) => el.value))).join(' | '));
+  const savedDrivers = await api('/api/me');
+  if (savedDrivers.settings.drivers.length !== 2) throw new Error('Motoboys não foram salvos');
   await page.click('dialog[open] [data-close]');
   await page.waitForTimeout(200);
 
@@ -264,6 +283,10 @@ try {
   await page.click('.page-head__actions [data-action="new-route"]');
   await page.waitForSelector('dialog[open]');
   await page.fill('dialog [name="name"]', 'Rota Teste UI');
+  const driverOptions = await page.locator('dialog [name="driver"] option').allTextContents();
+  const driverValue = await page.inputValue('dialog [name="driver"]');
+  log('   motoboy do dia: ' + (driverOptions[Number(driverValue) + 1] || 'nenhum'));
+  if (!driverValue) throw new Error('Motoboy do dia não foi selecionado');
   await page.screenshot({ path: shot('04-new-route-dialog.png') });
   await page.click('dialog .dialog__foot button:has-text("Criar rota")');
   await page.waitForURL(/#\/rota\/rt_/);
@@ -272,6 +295,8 @@ try {
   await page.waitForSelector('#route-map');
   await page.waitForTimeout(800);
   log('   route: ' + routeId);
+  const headerText = await page.locator('.detail-head .page-sub').innerText();
+  if (!/Allandson/.test(headerText)) throw new Error('Rota sem o motoboy escolhido');
 
   const branchCheck = await api(`/api/routes/${routeId}`);
   const branchStops = (branchCheck.orders || []).filter((o) => o.kind === 'branch');

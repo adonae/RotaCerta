@@ -321,12 +321,38 @@ function publicSettings(s) {
     storeName: s.store_name || 'Minha Loja',
     driverName: s.driver_name || 'Entregador',
     driverPhone: s.driver_phone || '',
+    drivers: driversFromSettings(s),
     pickupAddress: s.pickup_address || '',
     pickupCep: s.pickup_cep || '',
     pickupLat: coord(s.pickup_lat, -90, 90),
     pickupLng: coord(s.pickup_lng, -180, 180),
     city: s.city || 'João Pessoa, PB'
   };
+}
+
+function parseDrivers(raw) {
+  try {
+    const list = JSON.parse(raw || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+// Instalações antigas têm um único driver_*; ele vira o primeiro motoboy da lista.
+// A chave drivers existir (mesmo vazia) significa que a lista foi gerenciada.
+function driversFromSettings(s) {
+  if (Object.prototype.hasOwnProperty.call(s, 'drivers')) return parseDrivers(s.drivers);
+  return s.driver_name
+    ? [{ name: s.driver_name, phone: s.driver_phone || '', days: [1, 2, 3, 4, 5, 6, 7] }]
+    : [];
+}
+
+// 1 = segunda ... 7 = domingo, sem depender do fuso do servidor.
+function driverForDate(drivers, date) {
+  const day = new Date(`${date}T00:00:00Z`).getUTCDay();
+  const weekday = day === 0 ? 7 : day;
+  return drivers.find((d) => Array.isArray(d.days) && d.days.includes(weekday)) || null;
 }
 
 async function updateSettings(request, env) {
@@ -336,6 +362,18 @@ async function updateSettings(request, env) {
   const storeName = 'storeName' in body ? text(body.storeName, 80) : current.storeName;
   const driverName = 'driverName' in body ? text(body.driverName, 80) : current.driverName;
   const driverPhone = 'driverPhone' in body ? cleanPhone(body.driverPhone) : current.driverPhone;
+  let drivers = current.drivers;
+  if ('drivers' in body) {
+    drivers = (Array.isArray(body.drivers) ? body.drivers : [])
+      .map((item) => ({
+        name: text(item?.name, 60),
+        phone: cleanPhone(item?.phone),
+        days: [...new Set((Array.isArray(item?.days) ? item.days : []).map(Number))]
+          .filter((n) => n >= 1 && n <= 7)
+          .sort()
+      }))
+      .filter((item) => item.name);
+  }
   const pickupAddress =
     'pickupAddress' in body ? text(body.pickupAddress, 240) : current.pickupAddress;
   const pickupCep = 'pickupCep' in body ? cleanCep(body.pickupCep) : current.pickupCep;
@@ -369,6 +407,7 @@ async function updateSettings(request, env) {
   await setSetting(env, 'store_name', storeName);
   await setSetting(env, 'driver_name', driverName || 'Entregador');
   await setSetting(env, 'driver_phone', driverPhone);
+  if ('drivers' in body) await setSetting(env, 'drivers', JSON.stringify(drivers));
   await setSetting(env, 'pickup_address', pickupAddress);
   await setSetting(env, 'pickup_cep', pickupCep);
   await setSetting(env, 'pickup_lat', pickupLat ?? '');
@@ -499,6 +538,8 @@ function mapRoute(r) {
     pickupAddress: r.pickup_address,
     pickupLat: coord(r.pickup_lat, -90, 90),
     pickupLng: coord(r.pickup_lng, -180, 180),
+    driverName: r.driver_name || null,
+    driverPhone: r.driver_phone || null,
     distanceM: r.distance_m === null || r.distance_m === undefined ? null : Number(r.distance_m),
     durationS: r.duration_s === null || r.duration_s === undefined ? null : Number(r.duration_s),
     geometry: parseGeometry(r.geometry),
@@ -683,14 +724,20 @@ async function createRoute(request, env) {
   const name = text(body.name, 80) || `Rota de ${date}`;
   if (!settings.pickupAddress) throw new HttpError(400, 'Configure o endereço de retirada.');
 
+  let driver = driverForDate(settings.drivers, date);
+  if ('driverName' in body) {
+    const chosen = text(body.driverName, 60);
+    driver = chosen ? { name: chosen, phone: cleanPhone(body.driverPhone) } : null;
+  }
+
   const id = 'rt_' + newToken(8);
   const token = newToken(16);
   const now = nowIso();
   await run(
     env,
     `INSERT INTO routes
-      (id, token, name, route_date, status, pickup_address, pickup_lat, pickup_lng, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`,
+      (id, token, name, route_date, status, pickup_address, pickup_lat, pickup_lng, driver_name, driver_phone, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
     id,
     token,
     name,
@@ -698,6 +745,8 @@ async function createRoute(request, env) {
     settings.pickupAddress,
     settings.pickupLat,
     settings.pickupLng,
+    driver?.name ?? null,
+    driver?.phone || null,
     now,
     now
   );
@@ -911,14 +960,15 @@ async function routeForToday(env) {
   if (route) return route;
 
   const settings = await getSettings(env);
+  const driver = driverForDate(driversFromSettings(settings), date);
   const id = 'rt_' + newToken(8);
   const now = nowIso();
   // INSERT condicional evita duas rotas se dois pedidos chegarem juntos.
   await run(
     env,
     `INSERT INTO routes
-       (id, token, name, route_date, status, pickup_address, pickup_lat, pickup_lng, created_at, updated_at)
-     SELECT ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?
+       (id, token, name, route_date, status, pickup_address, pickup_lat, pickup_lng, driver_name, driver_phone, created_at, updated_at)
+     SELECT ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?
      WHERE NOT EXISTS (SELECT 1 FROM routes WHERE route_date = ?)`,
     id,
     newToken(16),
@@ -927,6 +977,8 @@ async function routeForToday(env) {
     settings.pickup_address,
     settings.pickup_lat,
     settings.pickup_lng,
+    driver?.name ?? null,
+    driver?.phone || null,
     now,
     now,
     date
@@ -1286,8 +1338,8 @@ async function riderRoute(env, token) {
       : null,
     settings: {
       storeName: settings.storeName,
-      driverName: settings.driverName,
-      driverPhone: settings.driverPhone,
+      driverName: route.driver_name || settings.driverName,
+      driverPhone: route.driver_phone || settings.driverPhone,
       pickupAddress: route.pickup_address,
       pickupLat: coord(route.pickup_lat, -90, 90),
       pickupLng: coord(route.pickup_lng, -180, 180)
@@ -1554,7 +1606,8 @@ async function customerTracking(env, token) {
   const order = await first(
     env,
     `SELECT o.*, r.name AS route_name, r.status AS route_status,
-            r.pickup_address, r.pickup_lat, r.pickup_lng, r.geometry
+            r.pickup_address, r.pickup_lat, r.pickup_lng, r.geometry,
+            r.driver_name, r.driver_phone
      FROM orders o JOIN routes r ON r.id = o.route_id
      WHERE o.token = ?`,
     token
@@ -1620,7 +1673,10 @@ async function customerTracking(env, token) {
     },
     driver:
       active || order.status === 'delivered'
-        ? { name: settings.driverName, phone: settings.driverPhone }
+        ? {
+            name: order.driver_name || settings.driverName,
+            phone: order.driver_phone || settings.driverPhone
+          }
         : null,
     store: { name: settings.storeName },
     position,
