@@ -203,7 +203,7 @@ function heroHtml(data) {
             <span>distância</span>
           </div>
           <div class="track-meta">
-            <strong>${order.queuePosition != null ? `${order.queuePosition}ª` : '—'}</strong>
+            <strong>${order.seq != null ? `${order.seq}ª` : '—'}</strong>
             <span>parada</span>
           </div>
         </div>
@@ -219,7 +219,7 @@ function heroHtml(data) {
         <span class="track-code"><span class="chip chip--green">${icon('check')} ${esc(order.code)}</span></span>
         <div class="track-hero__meta">
           <div class="track-meta">
-            <strong>${order.queuePosition != null ? `${order.queuePosition}ª` : '—'}</strong>
+            <strong>${order.seq != null ? `${order.seq}ª` : '—'}</strong>
             <span>parada</span>
           </div>
           <div class="track-meta">
@@ -346,7 +346,7 @@ function orderCard(order, route, store) {
             ${icon('route')}
             <div>
               <div class="info-row__label">Rota</div>
-              <div class="info-row__value">${order.queuePosition ?? '—'} de ${route.total ?? '—'} paradas</div>
+              <div class="info-row__value">${order.seq ?? '—'} de ${route.total ?? '—'} paradas</div>
             </div>
           </div>
         </div>

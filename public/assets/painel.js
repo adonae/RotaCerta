@@ -21,6 +21,7 @@ const state = {
   settings: null,
   isDefaultPassword: false,
   routes: [],
+  routesHasMore: false,
   route: null,
   orders: [],
   position: null,
@@ -164,7 +165,7 @@ function handleApiError(err) {
 
 /* -------------------------------- rotas ----------------------------- */
 
-async function renderRoutes() {
+async function renderRoutes(reload = true) {
   if (!getToken() || !state.settings) return;
   stopPolling();
   teardownMap();
@@ -179,15 +180,18 @@ async function renderRoutes() {
       <h3>Carregando rotas…</h3>
     </div>`;
 
-  let data;
-  try {
-    data = await api('/api/routes');
-  } catch (err) {
-    handleApiError(err);
-    return;
+  if (reload) {
+    let data;
+    try {
+      data = await api('/api/routes');
+    } catch (err) {
+      handleApiError(err);
+      return;
+    }
+    state.routes = Array.isArray(data.routes) ? data.routes : [];
+    state.routesHasMore = Boolean(data.hasMore);
   }
 
-  state.routes = Array.isArray(data.routes) ? data.routes : [];
   const routes = state.routes;
   const pending = routes.reduce((n, r) => n + r.pending, 0);
   const enRoute = routes.reduce((n, r) => n + r.enRoute, 0);
@@ -229,7 +233,7 @@ async function renderRoutes() {
       <div class="stat">
         <div class="stat__label">Rotas abertas</div>
         <div class="stat__value">${openRoutes}</div>
-        <div class="stat__hint">${routes.length} no total</div>
+        <div class="stat__hint">${routes.length}${state.routesHasMore ? '+' : ''} no total</div>
       </div>
       <div class="stat stat--brand">
         <div class="stat__label">Pendentes</div>
@@ -250,11 +254,25 @@ async function renderRoutes() {
 
     <div class="toolbar">
       <h2>Rotas de entrega</h2>
-      <span class="badge">${routes.length}</span>
+      <span class="badge">${routes.length}${state.routesHasMore ? '+' : ''}</span>
     </div>
 
     <div class="route-grid">${cards}</div>
+    ${state.routesHasMore
+      ? `<button class="btn btn--outline btn--block" type="button" data-action="more-routes" style="margin-top:16px">Carregar rotas anteriores</button>`
+      : ''}
   `;
+}
+
+async function loadMoreRoutes() {
+  try {
+    const data = await api(`/api/routes?offset=${state.routes.length}`);
+    state.routes = state.routes.concat(Array.isArray(data.routes) ? data.routes : []);
+    state.routesHasMore = Boolean(data.hasMore);
+    renderRoutes(false);
+  } catch (err) {
+    handleApiError(err);
+  }
 }
 
 function routeCard(r) {
@@ -439,11 +457,17 @@ function updateRouteLive() {
 
   const planLocked = Boolean(active);
   const lockTitle = 'Finalize a entrega em andamento para alterar a rota.';
-  for (const id of ['add-orders-btn', 'optimize-btn', 'delete-route-btn']) {
+  for (const id of ['optimize-btn', 'delete-route-btn']) {
     const btn = doc(id);
     if (!btn) continue;
     btn.disabled = planLocked;
     btn.title = planLocked ? lockTitle : '';
+  }
+  // Adicionar é permitido durante a entrega: o pedido novo entra no fim.
+  const addBtn = doc('add-orders-btn');
+  if (addBtn) {
+    addBtn.disabled = false;
+    addBtn.title = active ? 'Entra no fim da rota; a entrega em andamento não muda.' : '';
   }
 
   const stats = $('#detail-stats');
@@ -771,6 +795,9 @@ async function onAppClick(event) {
       case 'new-route':
         openNewRouteDialog();
         break;
+      case 'more-routes':
+        await loadMoreRoutes();
+        break;
       case 'open-route':
         if (id) location.hash = `#/rota/${id}`;
         break;
@@ -860,6 +887,7 @@ function openNewRouteDialog() {
         <div class="field">
           <label for="route-date">Data</label>
           <input class="input" id="route-date" name="date" type="date" value="${todayISO()}">
+          <p class="hint" id="route-date-hint" hidden></p>
         </div>
         <div class="alert alert--info">
           ${icon('store')}
@@ -884,7 +912,20 @@ function openNewRouteDialog() {
           setTimeout(() => { location.hash = `#/rota/${data.route.id}`; }, 60);
         }
       }
-    ]
+    ],
+    onMount: (dialog) => {
+      const dateEl = dialog.querySelector('[name="date"]');
+      const hint = dialog.querySelector('#route-date-hint');
+      const update = () => {
+        const exists = state.routes.some((r) => r.date === dateEl.value);
+        hint.hidden = !exists;
+        hint.textContent = exists
+          ? 'Já existe uma rota nesta data. Se criar outra, a integração coloca pedidos novos na mais recente.'
+          : '';
+      };
+      dateEl.addEventListener('change', update);
+      update();
+    }
   });
 }
 

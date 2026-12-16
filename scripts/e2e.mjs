@@ -305,11 +305,14 @@ try {
   await page.fill('dialog [name="cep"]', '58013270');
   await page.fill('dialog [name="number"]', '848');
   await page.waitForFunction(
-    () => document.querySelector('dialog[open] [name="address"]')?.value.includes('Avenida Tabajaras'),
+    () => document.querySelector('dialog[open] [name="street"]')?.value.includes('Avenida Tabajaras'),
     null,
     { timeout: 15000 }
   );
-  log('   endereço: ' + await page.inputValue('dialog[open] [name="address"]'));
+  log('   endereço: ' + await page.evaluate(() => {
+    const v = (n) => document.querySelector(`dialog[open] [name="${n}"]`)?.value || '';
+    return `${v('street')}, ${v('number')} - ${v('neighborhood')}, ${v('city')} - ${v('state')}`;
+  }));
 
   await page.mouse.click(5, 5);
   await page.waitForTimeout(300);
@@ -323,7 +326,7 @@ try {
   await page.click('.detail-head__actions [data-action="add-orders"]');
   await page.waitForSelector('dialog[open]');
   const restoredCustomer = await page.inputValue('dialog[open] [name="customer"]');
-  const restoredAddress = await page.inputValue('dialog[open] [name="address"]');
+  const restoredAddress = await page.inputValue('dialog[open] [name="street"]');
   log('   rascunho restaurado: ' + restoredCustomer + ' | ' + restoredAddress);
   if (restoredCustomer !== 'Rascunho Teste') throw new Error('Rascunho não restaurado');
 
@@ -690,11 +693,20 @@ try {
   }
   log('   otimização ok: ' + invDetail.orders.map((o) => `${o.seq}=${o.customer}`).join(' | '));
 
-  await api(`/api/orders/${invOrders[0].id}`, { method: 'PATCH', body: { notes: 'plano muda' } });
+  await api(`/api/orders/${invOrders[0].id}`, { method: 'PATCH', body: { notes: 'portão azul' } });
   invDetail = await api(`/api/routes/${invRouteId}`);
-  if (invDetail.route.optimizedAt !== null) throw new Error('Editar pedido não invalidou a otimização');
-  if (invDetail.orders.some((o) => o.seq !== null)) throw new Error('Editar pedido não limpou a sequência');
-  log('   plano invalidado após edição: optimizedAt=null seq=null');
+  if (invDetail.route.optimizedAt === null) throw new Error('Observação derrubou a rota calculada');
+  if (invDetail.orders.some((o) => !o.seq)) throw new Error('Observação limpou a sequência');
+  log('   observação preserva o plano calculado');
+
+  await api(`/api/orders/${invOrders[0].id}`, {
+    method: 'PATCH',
+    body: { address: 'Rua Nova, 9, Centro, João Pessoa - PB', lat: -7.125, lng: -34.865, geocodeSource: 'manual' }
+  });
+  invDetail = await api(`/api/routes/${invRouteId}`);
+  if (invDetail.route.optimizedAt !== null) throw new Error('Trocar endereço não invalidou a otimização');
+  if (invDetail.orders.some((o) => o.seq !== null)) throw new Error('Trocar endereço não limpou a sequência');
+  log('   plano invalidado após trocar endereço: optimizedAt=null seq=null');
 
   await api(`/api/routes/${invRouteId}/optimize`, { method: 'POST', body: {} });
   invDetail = await api(`/api/routes/${invRouteId}`);
@@ -715,15 +727,20 @@ try {
     'excluir pedido em rota',
     'order_locked'
   );
-  await expectApiError(
-    () => api(`/api/routes/${invRouteId}/orders`, {
-      method: 'POST',
-      body: { customer: 'Invariante C', address: 'Rua C, 3, Centro, João Pessoa - PB' }
-    }),
-    409,
-    'adicionar pedido com entrega ativa',
-    'active_delivery'
-  );
+  const activeSeq = (await api(`/api/routes/${invRouteId}`)).orders.find((o) => o.id === invA.id)?.seq;
+  const added = await api(`/api/routes/${invRouteId}/orders`, {
+    method: 'POST',
+    body: { customer: 'Invariante C', address: 'Rua C, 3, Centro, João Pessoa - PB' }
+  });
+  if (added.created !== 1) throw new Error('Pedido não foi adicionado com entrega ativa');
+  invDetail = await api(`/api/routes/${invRouteId}`);
+  const addedOrder = invDetail.orders.find((o) => o.customer === 'Invariante C');
+  if (!addedOrder) throw new Error('Pedido adicionado não aparece na rota');
+  if (addedOrder.seq !== null) throw new Error('Pedido adicionado entrou na sequência em andamento');
+  if (invDetail.orders.find((o) => o.id === invA.id)?.seq !== activeSeq) {
+    throw new Error('Adicionar pedido mexeu na sequência da entrega ativa');
+  }
+  log('   pedido entra no fim durante a entrega ativa, sequência preservada');
   await expectApiError(
     () => api(`/api/rota/${invToken}/orders/${invB.id}/en-route`, { method: 'POST', auth: false }),
     409,
@@ -749,9 +766,9 @@ try {
       '#stop-list [data-action="edit-order"], #stop-list [data-action="delete-order"], #stop-list [data-action="pin-order"]'
     ).length
   }));
-  log(`   painel bloqueado: add=${uiState.add} optimize=${uiState.optimize} excluir=${uiState.remove} edicoes=${uiState.editable}`);
-  if (!uiState.add || !uiState.optimize || !uiState.remove || uiState.editable !== 0) {
-    throw new Error('Painel não bloqueou as ações durante a entrega ativa');
+  log(`   painel em entrega: add=${uiState.add} optimize=${uiState.optimize} excluir=${uiState.remove} edicoes=${uiState.editable}`);
+  if (uiState.add || !uiState.optimize || !uiState.remove || uiState.editable !== 0) {
+    throw new Error('Painel não liberou/bloqueou as ações corretas durante a entrega ativa');
   }
   await invPage.close();
 

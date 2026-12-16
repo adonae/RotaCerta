@@ -561,3 +561,150 @@ test('integração insere mesmo com entrega ativa e preserva a sequência', asyn
   );
   assert.equal(env._db.prepare("SELECT seq FROM orders WHERE id = 'or_aaaa01'").get().seq, 1);
 });
+
+test('editar só a observação preserva a rota calculada', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+  seedOrder(env, 'or_eeee01', 'P-001');
+  const geometry = JSON.stringify({
+    type: 'LineString',
+    coordinates: [[-34.85, -7.14], [-34.86, -7.15]]
+  });
+  env._db
+    .prepare("UPDATE orders SET seq = 1, lat = -7.14, lng = -34.85 WHERE id = 'or_eeee01'")
+    .run();
+  env._db
+    .prepare('UPDATE routes SET distance_m = 1200, geometry = ?, optimized_at = ? WHERE id = ?')
+    .run(geometry, new Date().toISOString(), 'rt_test1');
+
+  const userId = await seedUser(env);
+  const token = await seedSession(env, userId, 'sess-' + 'd'.repeat(30));
+
+  const res = await call(
+    env,
+    new Request('http://test/api/orders/or_eeee01', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify({ notes: 'portão azul' })
+    })
+  );
+  assert.equal(res.status, 200);
+  assert.equal(env._db.prepare('SELECT seq FROM orders WHERE id = ?').get('or_eeee01').seq, 1);
+  assert.equal(
+    env._db.prepare('SELECT geometry FROM routes WHERE id = ?').get('rt_test1').geometry,
+    geometry
+  );
+
+  const moved = await call(
+    env,
+    new Request('http://test/api/orders/or_eeee01', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify({ address: 'Rua Nova, 90' })
+    })
+  );
+  assert.equal(moved.status, 200);
+  const row = env._db.prepare('SELECT seq, lat, lng FROM orders WHERE id = ?').get('or_eeee01');
+  assert.equal(row.seq, null);
+  assert.equal(row.lat, null);
+  assert.equal(row.lng, null);
+  assert.equal(env._db.prepare('SELECT geometry FROM routes WHERE id = ?').get('rt_test1').geometry, null);
+});
+
+test('acompanhamento conta só paradas ainda não entregues', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+  seedOrder(env, 'or_ffff000001', 'P-001');
+  seedOrder(env, 'or_ffff000002', 'P-002');
+  seedOrder(env, 'or_ffff000003', 'P-003');
+  const now = new Date().toISOString();
+  env._db
+    .prepare("UPDATE orders SET seq = 1, status = 'delivered', delivered_at = ? WHERE id = 'or_ffff000001'")
+    .run(now);
+  env._db
+    .prepare("UPDATE orders SET seq = 2, status = 'delivered', delivered_at = ? WHERE id = 'or_ffff000002'")
+    .run(now);
+  env._db.prepare("UPDATE orders SET seq = 3 WHERE id = 'or_ffff000003'").run();
+
+  const res = await call(env, new Request('http://test/api/acompanhar/tok_or_ffff000003'));
+  assert.equal(res.status, 200);
+  assert.equal(res.body.order.queuePosition, 1);
+  assert.equal(res.body.order.seq, 3);
+});
+
+test('adicionar pedido com entrega ativa entra no fim e preserva a ordem', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+  seedOrder(env, 'or_gggg0001', 'P-001');
+  env._db.prepare("UPDATE orders SET seq = 1 WHERE id = 'or_gggg0001'").run();
+  await call(env, post(rider('or_gggg0001', 'en-route')));
+
+  const userId = await seedUser(env);
+  const token = await seedSession(env, userId, 'sess-' + 'e'.repeat(30));
+
+  const res = await call(
+    env,
+    new Request('http://test/api/routes/rt_test1/orders', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify({ orders: [{ customer: 'Bia', address: 'Rua 2' }] })
+    })
+  );
+  assert.equal(res.status, 201);
+  assert.equal(env._db.prepare("SELECT seq FROM orders WHERE id = 'or_gggg0001'").get().seq, 1);
+  assert.equal(env._db.prepare("SELECT seq FROM orders WHERE customer = 'Bia'").get().seq, null);
+});
+
+test('lista de rotas pagina e mantém as antigas acessíveis', async () => {
+  const env = makeEnv();
+  seedRoute(env);
+  const now = new Date().toISOString();
+  const insert = env._db.prepare(
+    'INSERT INTO routes (id, token, name, route_date, status, pickup_address, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)'
+  );
+  for (let i = 1; i <= 60; i += 1) {
+    const date = `2025-02-${String((i % 28) + 1).padStart(2, '0')}`;
+    insert.run(`rt_hist_${String(i).padStart(2, '0')}`, `tok_hist_${i}_0123456789`, `Rota ${i}`, date, 'open', 'Loja', now, now);
+  }
+
+  const userId = await seedUser(env);
+  const token = await seedSession(env, userId, 'sess-' + 'f'.repeat(30));
+  const headers = { authorization: 'Bearer ' + token };
+
+  let res = await call(env, new Request('http://test/api/routes', { headers }));
+  assert.equal(res.status, 200);
+  assert.equal(res.body.routes.length, 60);
+  assert.equal(res.body.hasMore, true);
+
+  res = await call(env, new Request('http://test/api/routes?offset=60', { headers }));
+  assert.equal(res.status, 200);
+  assert.equal(res.body.routes.length, 1);
+  assert.equal(res.body.hasMore, false);
+});
+
+test('trocar o endereço de retirada exige coordenadas novas', async () => {
+  const env = makeEnv();
+  const adminId = await seedUser(env);
+  const token = await seedSession(env, adminId, 'sess-' + 'b'.repeat(30));
+
+  const save = (body) =>
+    call(
+      env,
+      new Request('http://test/api/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+        body: JSON.stringify(body)
+      })
+    );
+
+  let res = await save({ pickupAddress: 'Rua A, 10', pickupLat: -7.1, pickupLng: -34.8 });
+  assert.equal(res.status, 200);
+
+  res = await save({ pickupAddress: 'Rua B, 20', pickupLat: -7.1, pickupLng: -34.8 });
+  assert.equal(res.status, 400);
+  assert.equal(res.body.code, 'stale_pickup');
+
+  res = await save({ pickupAddress: 'Rua B, 20', pickupLat: -7.2, pickupLng: -34.9 });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.settings.pickupLat, -7.2);
+});

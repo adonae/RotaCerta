@@ -120,7 +120,7 @@ async function handleApi(request, env, url) {
     return deleteUser(env, session, m[1]);
   }
 
-  if (path === '/api/routes' && method === 'GET') return listRoutes(env);
+  if (path === '/api/routes' && method === 'GET') return listRoutes(env, url);
   if (path === '/api/routes' && method === 'POST') return createRoute(request, env);
 
   m = path.match(/^\/api\/routes\/([A-Za-z0-9_-]+)$/);
@@ -353,6 +353,18 @@ async function updateSettings(request, env) {
 
   if (!storeName) throw new HttpError(400, 'Informe o nome da loja.');
   if (!pickupAddress) throw new HttpError(400, 'Informe o endereço de retirada.');
+  // Endereço novo com coordenada antiga faria a rota começar no lugar errado.
+  if (
+    pickupAddress !== current.pickupAddress &&
+    pickupLat === current.pickupLat &&
+    pickupLng === current.pickupLng
+  ) {
+    throw new HttpError(
+      400,
+      'Endereço de retirada alterado. Busque as coordenadas novamente.',
+      'stale_pickup'
+    );
+  }
 
   await setSetting(env, 'store_name', storeName);
   await setSetting(env, 'driver_name', driverName || 'Entregador');
@@ -616,7 +628,9 @@ async function routeStats(env, routeId) {
   };
 }
 
-async function listRoutes(env) {
+async function listRoutes(env, url) {
+  const PAGE = 60;
+  const offset = Math.max(0, Number(url?.searchParams.get('offset')) || 0);
   const rows = await all(
     env,
     `SELECT r.*, s.total, s.pending, s.en_route, s.delivered
@@ -627,9 +641,11 @@ async function listRoutes(env) {
        GROUP BY route_id
      ) s ON s.route_id = r.id
      ORDER BY r.route_date DESC, r.created_at DESC
-     LIMIT 60`
+     LIMIT ? OFFSET ?`,
+    PAGE + 1,
+    offset
   );
-  return json({ routes: rows.map(mapRoute) });
+  return json({ routes: rows.slice(0, PAGE).map(mapRoute), hasMore: rows.length > PAGE });
 }
 
 async function ensureBranchStops(env, routeId) {
@@ -966,11 +982,6 @@ async function addOrders(request, env, routeId) {
   if (!isId(routeId)) throw new HttpError(404, 'Rota não encontrada.');
   const route = await first(env, 'SELECT id FROM routes WHERE id = ?', routeId);
   if (!route) throw new HttpError(404, 'Rota não encontrada.');
-  await ensureNoActiveDelivery(
-    env,
-    routeId,
-    'Finalize a entrega em andamento antes de adicionar pedidos.'
-  );
 
   const body = await readJson(request);
   const list = Array.isArray(body.orders) ? body.orders : [body];
@@ -980,7 +991,10 @@ async function addOrders(request, env, routeId) {
   const prepared = prepareOrders(list);
   if (!prepared.length) throw new HttpError(400, 'Nenhum pedido válido foi enviado.');
 
-  await insertPreparedOrders(env, routeId, prepared);
+  // Com entrega ativa o pedido entra no fim, sem derrubar a rota em andamento
+  // (mesmo critério da integração).
+  const active = await activeDelivery(env, routeId);
+  await insertPreparedOrders(env, routeId, prepared, { invalidate: !active });
   return json({ ok: true, created: prepared.length }, { status: 201 });
 }
 
@@ -994,7 +1008,7 @@ async function updateOrder(request, env, id) {
 
   const sets = [];
   const params = [];
-  let addressChanged = false;
+  let geographyChanged = false;
 
   if ('customer' in body) {
     const customer = text(body.customer, 100);
@@ -1009,7 +1023,7 @@ async function updateOrder(request, env, id) {
   if ('address' in body) {
     const address = text(body.address, 240);
     if (!address) throw new HttpError(400, 'Informe o endereço.');
-    addressChanged = address !== order.address;
+    geographyChanged = address !== order.address;
     sets.push('address = ?');
     params.push(address);
   }
@@ -1032,7 +1046,8 @@ async function updateOrder(request, env, id) {
     if (lat === null || lng === null) throw new HttpError(400, 'Localização inválida.');
     sets.push('lat = ?', 'lng = ?', 'geocode_source = ?');
     params.push(lat, lng, text(body.geocodeSource, 20) || 'manual');
-  } else if (addressChanged) {
+    geographyChanged = true;
+  } else if (geographyChanged) {
     sets.push('lat = NULL', 'lng = NULL', 'geocode_source = NULL');
   }
 
@@ -1043,7 +1058,9 @@ async function updateOrder(request, env, id) {
   params.push(id);
   await run(env, `UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, ...params);
 
-  await invalidatePlan(env, order.route_id);
+  // Só endereço/coordenada muda o traçado; telefone, nome ou observação não
+  // podem derrubar a rota já calculada.
+  if (geographyChanged) await invalidatePlan(env, order.route_id);
   const updated = await first(env, 'SELECT * FROM orders WHERE id = ?', id);
   return json({ ok: true, order: mapOrder(updated, true) });
 }
@@ -1122,7 +1139,10 @@ async function optimizeRoute(request, env, routeId) {
 
   let start = pickup;
   if (delivered.length) {
-    const last = [...delivered].sort((a, b) => (a.seq || 0) - (b.seq || 0)).pop();
+    // Entregas feitas antes de calcular não têm seq; a última é a de delivered_at maior.
+    const last = [...delivered]
+      .sort((a, b) => String(a.delivered_at || '').localeCompare(String(b.delivered_at || '')))
+      .pop();
     if (hasCoords(last)) start = { lat: Number(last.lat), lng: Number(last.lng) };
   }
 
@@ -1549,7 +1569,7 @@ async function customerTracking(env, token) {
     const row = await first(
       env,
       `SELECT COUNT(*) AS n FROM orders
-       WHERE route_id = ? AND seq IS NOT NULL AND seq <= ?`,
+       WHERE route_id = ? AND seq IS NOT NULL AND seq <= ? AND status <> 'delivered'`,
       order.route_id,
       order.seq
     );
