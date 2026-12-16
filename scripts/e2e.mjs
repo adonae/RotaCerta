@@ -240,6 +240,26 @@ try {
   authToken = await page.evaluate(() => localStorage.getItem('rotacerta.painel.token.v2'));
   log('   token: ' + authToken.slice(0, 12) + '...');
 
+  log('2b. Menu da conta (avatar)');
+  await page.click('#top-avatar');
+  await page.waitForSelector('dialog[open]');
+  const accountTitle = (await page.locator('dialog[open] h2').textContent()).trim();
+  const accountPassword = await page.locator('dialog[open] [name="newPassword"]').count();
+  const accountLogout = await page.locator('dialog[open] #logout-account').count();
+  log(`   ${accountTitle} · senha=${accountPassword} sair=${accountLogout}`);
+  if (!/Sua conta/.test(accountTitle) || accountPassword !== 1 || accountLogout !== 1) {
+    throw new Error('Menu da conta incompleto');
+  }
+  await page.click('dialog[open] [data-close]');
+  await page.waitForTimeout(200);
+  await page.click('.side-foot [data-action="settings"]');
+  await page.waitForSelector('dialog[open]');
+  const tabs = await page.locator('dialog[open] .tab').allTextContents();
+  log('   preferências: ' + tabs.join(' | '));
+  if (tabs.some((t) => /Senha/.test(t))) throw new Error('Senha ainda está nas preferências');
+  await page.click('dialog[open] [data-close]');
+  await page.waitForTimeout(200);
+
   log('3. Create route via UI');
   await page.click('.page-head__actions [data-action="new-route"]');
   await page.waitForSelector('dialog[open]');

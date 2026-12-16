@@ -142,7 +142,7 @@ function updateSidebar() {
   avatar.textContent = initials(u?.username || s.storeName);
   avatar.title = u
     ? `${u.username} · ${u.role === 'admin' ? 'administrador' : 'funcionário'}`
-    : 'Abrir configurações';
+    : 'Abrir menu da conta';
 }
 
 function handleHash() {
@@ -225,7 +225,7 @@ async function renderRoutes(reload = true) {
       <div class="alert alert--danger" style="margin-bottom:16px">
         ${icon('shield')}
         <div><strong>Senha inicial em uso.</strong> Altere a senha do painel antes de compartilhar o sistema.
-          <button class="btn-link" type="button" data-action="settings" style="margin-top:3px">Alterar senha</button>
+          <button class="btn-link" type="button" data-action="account" style="margin-top:3px">Alterar senha</button>
         </div>
       </div>` : ''}
 
@@ -803,6 +803,9 @@ async function onAppClick(event) {
         break;
       case 'settings':
         openSettings();
+        break;
+      case 'account':
+        openAccount();
         break;
       case 'logout':
         await logout();
@@ -1686,12 +1689,11 @@ function openSettings() {
   const storeCity = splitCity(s.city);
   showDialog({
     title: 'Preferências',
-    subtitle: 'Ajustes da loja e do acesso ao painel.',
+    subtitle: 'Ajustes da loja, da equipe e da integração.',
     wide: true,
     body: `
       <div class="tabs">
         <button class="tab is-active" type="button" aria-pressed="true" data-tab="loja">Loja</button>
-        <button class="tab" type="button" aria-pressed="false" data-tab="senha">Senha</button>
         ${state.user?.role === 'admin' ? '<button class="tab" type="button" aria-pressed="false" data-tab="funcionarios">Funcionários</button>' : ''}
         ${state.user?.role === 'admin' ? '<button class="tab" type="button" aria-pressed="false" data-tab="integracao">Integração</button>' : ''}
       </div>
@@ -1767,43 +1769,6 @@ function openSettings() {
       <button class="btn btn--primary" type="button" id="save-settings" style="margin-top:18px">${icon('check')} Salvar alterações</button>
       </div>
 
-      <div class="tab-panel" data-panel="senha">
-      <div class="settings-section">
-        <h3>Senha do painel</h3>
-        ${state.isDefaultPassword ? `<div class="alert alert--danger" style="margin-bottom:10px">${icon('shield')}<div><strong>Senha inicial em uso.</strong> Altere agora para proteger o painel.</div></div>` : ''}
-        <div class="form-grid form-grid--3">
-          <div class="field">
-            <label>Senha atual</label>
-            <div class="input-eye">
-              <input class="input" type="password" name="currentPassword" autocomplete="current-password">
-              <button class="input-eye__btn" type="button" data-toggle-password="currentPassword" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
-            </div>
-          </div>
-          <div class="field">
-            <label>Nova senha</label>
-            <div class="input-eye">
-              <input class="input" type="password" name="newPassword" autocomplete="new-password" minlength="6" data-password-rules="password-rules-senha">
-              <button class="input-eye__btn" type="button" data-toggle-password="newPassword" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
-            </div>
-          </div>
-          <div class="field">
-            <label>Confirmar nova senha</label>
-            <div class="input-eye">
-              <input class="input" type="password" name="confirmPassword" autocomplete="new-password" minlength="6">
-              <button class="input-eye__btn" type="button" data-toggle-password="confirmPassword" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
-            </div>
-          </div>
-        </div>
-        <ul class="pw-rules" id="password-rules-senha">
-          <li data-rule="length">Mínimo de 6 caracteres</li>
-          <li data-rule="lower">Uma letra minúscula</li>
-          <li data-rule="upper">Uma letra maiúscula</li>
-          <li data-rule="special">Um caractere especial</li>
-        </ul>
-        <button class="btn btn--outline" type="button" id="change-password" style="margin-top:10px">${icon('key')} Alterar senha</button>
-      </div>
-      </div>
-
       ${state.user?.role === 'admin' ? `
       <div class="tab-panel" data-panel="funcionarios">
       <div class="settings-section">
@@ -1873,35 +1838,9 @@ Content-Type: application/json
       };
       dialog.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => setTab(tab.dataset.tab)));
 
-      dialog.querySelectorAll('[data-toggle-password]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const input = dialog.querySelector(`[name="${btn.dataset.togglePassword}"]`);
-          const show = input.type === 'password';
-          input.type = show ? 'text' : 'password';
-          btn.innerHTML = icon(show ? 'eyeOff' : 'eye');
-          btn.setAttribute('aria-label', show ? 'Ocultar senha' : 'Mostrar senha');
-          btn.setAttribute('aria-pressed', String(show));
-        });
-      });
+      wirePasswordInputs(dialog);
 
       wireCepField(dialog);
-
-      const passwordRules = {
-        length: (value) => value.length >= 6,
-        lower: (value) => /[a-z]/.test(value),
-        upper: (value) => /[A-Z]/.test(value),
-        special: (value) => /[^A-Za-z0-9]/.test(value)
-      };
-      dialog.querySelectorAll('[data-password-rules]').forEach((input) => {
-        const list = dialog.querySelector(`#${input.dataset.passwordRules}`);
-        const update = () => {
-          for (const [rule, test] of Object.entries(passwordRules)) {
-            list.querySelector(`[data-rule="${rule}"]`).classList.toggle('is-ok', test(input.value));
-          }
-        };
-        input.addEventListener('input', update);
-        update();
-      });
 
       dialog.querySelector('#copy-endpoint')?.addEventListener('click', () => {
         copy(location.origin + '/api/integrations/orders', 'Endereço copiado.');
@@ -2108,6 +2047,62 @@ Content-Type: application/json
         loadUsers();
       }
 
+    }
+  });
+}
+
+function openAccount() {
+  const u = state.user;
+  if (!u) return;
+  showDialog({
+    title: 'Sua conta',
+    subtitle: 'Acesso e segurança do painel.',
+    body: `
+      <div class="settings-section">
+        <h3>${esc(u.username)}</h3>
+        <p class="hint">${u.role === 'admin' ? 'Administrador' : 'Funcionário'}</p>
+      </div>
+      <div class="settings-section">
+        <h3>Alterar senha</h3>
+        ${state.isDefaultPassword ? `<div class="alert alert--danger" style="margin-bottom:10px">${icon('shield')}<div><strong>Senha inicial em uso.</strong> Altere agora para proteger o painel.</div></div>` : ''}
+        <div class="form-grid form-grid--3">
+          <div class="field">
+            <label>Senha atual</label>
+            <div class="input-eye">
+              <input class="input" type="password" name="currentPassword" autocomplete="current-password">
+              <button class="input-eye__btn" type="button" data-toggle-password="currentPassword" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>Nova senha</label>
+            <div class="input-eye">
+              <input class="input" type="password" name="newPassword" autocomplete="new-password" minlength="6" data-password-rules="password-rules-conta">
+              <button class="input-eye__btn" type="button" data-toggle-password="newPassword" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>Confirmar nova senha</label>
+            <div class="input-eye">
+              <input class="input" type="password" name="confirmPassword" autocomplete="new-password" minlength="6">
+              <button class="input-eye__btn" type="button" data-toggle-password="confirmPassword" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
+            </div>
+          </div>
+        </div>
+        <ul class="pw-rules" id="password-rules-conta">
+          <li data-rule="length">Mínimo de 6 caracteres</li>
+          <li data-rule="lower">Uma letra minúscula</li>
+          <li data-rule="upper">Uma letra maiúscula</li>
+          <li data-rule="special">Um caractere especial</li>
+        </ul>
+        <button class="btn btn--outline" type="button" id="change-password" style="margin-top:10px">${icon('key')} Alterar senha</button>
+      </div>
+      <div class="settings-section">
+        <button class="btn btn--danger" type="button" id="logout-account">${icon('logout')} Sair do painel</button>
+      </div>`,
+    actions: [{ label: 'Fechar', variant: 'outline' }],
+    onMount: (dialog) => {
+      wirePasswordInputs(dialog);
+
       dialog.querySelector('#change-password')?.addEventListener('click', async (event) => {
         const btn = event.currentTarget;
         const currentPassword = dialog.querySelector('[name="currentPassword"]').value;
@@ -2140,7 +2135,42 @@ Content-Type: application/json
           btn.disabled = false;
         }
       });
+
+      dialog.querySelector('#logout-account')?.addEventListener('click', async () => {
+        dialog.close();
+        await logout();
+      });
     }
+  });
+}
+
+function wirePasswordInputs(dialog) {
+  dialog.querySelectorAll('[data-toggle-password]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = dialog.querySelector(`[name="${btn.dataset.togglePassword}"]`);
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.innerHTML = icon(show ? 'eyeOff' : 'eye');
+      btn.setAttribute('aria-label', show ? 'Ocultar senha' : 'Mostrar senha');
+      btn.setAttribute('aria-pressed', String(show));
+    });
+  });
+
+  const rules = {
+    length: (value) => value.length >= 6,
+    lower: (value) => /[a-z]/.test(value),
+    upper: (value) => /[A-Z]/.test(value),
+    special: (value) => /[^A-Za-z0-9]/.test(value)
+  };
+  dialog.querySelectorAll('[data-password-rules]').forEach((input) => {
+    const list = dialog.querySelector(`#${input.dataset.passwordRules}`);
+    const update = () => {
+      for (const [rule, test] of Object.entries(rules)) {
+        list.querySelector(`[data-rule="${rule}"]`).classList.toggle('is-ok', test(input.value));
+      }
+    };
+    input.addEventListener('input', update);
+    update();
   });
 }
 
